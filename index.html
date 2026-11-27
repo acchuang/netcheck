@@ -15,18 +15,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://netcheck.oilygold.xyz">
   <meta name="twitter:card" content="summary">
-  <script>
-    // Runs before the stylesheet so a high-contrast user never sees a frame of
-    // the dim wall. Anything but "contrast" (including values saved by the old
-    // theme menu) is the wall. Storage key must match src/client/theme.ts.
-    try {
-      if (localStorage.getItem("netcheck-theme") === "contrast") {
-        document.documentElement.setAttribute("data-theme", "contrast");
-      }
-    } catch (e) {
-      /* private mode can throw on localStorage; the markup default stands */
-    }
-  </script>
+  <script src="/theme-init.js"></script>
   <link rel="preload" href="/fonts/chakra-petch-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/src/client/styles.css">
@@ -94,7 +83,12 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="9" y1="15" x2="15" y2="15"/></svg>
               <span id="export-pdf-text" data-i18n="nav.savePdf">Save as PDF</span>
             </button>
+            <button class="export-option" data-format="json">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              <span id="export-json-text" data-i18n="nav.downloadJson">Download JSON</span>
+            </button>
           </div>
+          <div class="export-notice" id="export-notice" role="status" aria-live="polite" hidden></div>
         </div>
       </div>
     </div>
@@ -181,7 +175,7 @@
         <div class="card">
           <div class="card-header">
             <h2 class="card-title" id="dns-ip-title" data-i18n="dns.ipTitle">Your IP Address</h2>
-            <span class="status-badge" id="ip-status">detecting</span>
+            <span class="status-badge" id="ip-status" data-i18n="dns.detecting">detecting</span>
           </div>
           <div class="card-body">
             <div class="info-row">
@@ -216,6 +210,10 @@
               <span class="info-label" id="dns-tls-label" data-i18n="dns.tls">TLS Version</span>
               <span class="info-value mono" id="ip-tls">—</span>
             </div>
+            <div class="info-row">
+              <span class="info-label" id="dns-tls-cipher-label" data-i18n="dns.tlsCipher">TLS Cipher</span>
+              <span class="info-value mono" id="ip-tls-cipher">—</span>
+            </div>
           </div>
         </div>
 
@@ -223,7 +221,7 @@
         <div class="card">
           <div class="card-header">
             <h2 class="card-title" id="dns-resolver-title" data-i18n="dns.resolverTitle">DNS Resolver</h2>
-            <span class="status-badge" id="dns-resolver-status">detecting</span>
+            <span class="status-badge" id="dns-resolver-status" data-i18n="dns.detecting">detecting</span>
           </div>
           <div class="card-body">
             <!-- Hidden until the deployment confirms it runs its own authoritative
@@ -245,7 +243,7 @@
         <div class="card">
           <div class="card-header">
             <h2 class="card-title" id="dns-security-title" data-i18n="dns.securityTitle">DNS Security</h2>
-            <span class="status-badge" id="dns-security-status">pending</span>
+            <span class="status-badge" id="dns-security-status" data-i18n="dns.pending">pending</span>
           </div>
           <div class="card-body">
             <div id="dns-security-results">
@@ -258,7 +256,7 @@
         <div class="card card-wide">
           <div class="card-header">
             <h2 class="card-title" id="dns-ecs-title" data-i18n="dns.ecsTitle">EDNS Client Subnet</h2>
-            <span class="status-badge" id="dns-ecs-status">pending</span>
+            <span class="status-badge" id="dns-ecs-status" data-i18n="dns.pending">pending</span>
           </div>
           <div class="card-body">
             <p class="info-muted" id="dns-ecs-summary">Checking which public resolvers forward a client subnet</p>
@@ -271,15 +269,37 @@
         <div class="card card-wide">
           <div class="card-header">
             <h2 class="card-title" id="dns-tells-title" data-i18n="tell.title">Proxy Tells</h2>
-            <span class="status-badge" id="dns-tells-status">pending</span>
+            <span class="status-badge" id="dns-tells-status" data-i18n="dns.pending">pending</span>
           </div>
           <div class="card-body">
             <p class="card-note" data-i18n="tell.note">A VPN changes your IP, not your clock, your languages or the shape of your round trip. Connection, TLS and headers reach a site before any script runs; blocking JavaScript only hides the later layers.</p>
             <div id="dns-tells-results"></div>
           </div>
         </div>
+
+        <!-- Client Request Headers Card -->
+        <div class="card card-wide" id="dns-client-headers-card">
+          <div class="card-header">
+            <h2 class="card-title" id="dns-client-headers-title" data-i18n="dns.clientHeadersTitle">Request Headers Sent</h2>
+            <span class="status-badge" id="dns-client-headers-status" data-i18n="dns.pending">pending</span>
+          </div>
+          <div class="card-body">
+            <p class="card-note" data-i18n="dns.clientHeadersNote">Headers your browser sent to our Worker on this connection, before any script ran.</p>
+            <div id="dns-client-headers-results"></div>
+          </div>
+        </div>
       </div>
       </details>
+
+      <!-- DNS Snapshot History -->
+      <div class="snapshot-section" id="dns-history-section" hidden>
+        <div class="snapshot-header">
+          <h2 class="snapshot-title" id="dns-history-title" data-i18n="snap.title">History</h2>
+          <button class="btn btn-small" id="dns-history-clear-btn" data-i18n="snap.clear" title="Clear history">Clear</button>
+        </div>
+        <p class="panel-note" data-i18n="snap.note">Saved after each run, only in this browser.</p>
+        <div class="snapshot-list" id="dns-history-list"></div>
+      </div>
     </section>
 
     <!-- Speed Test Section -->
@@ -492,6 +512,7 @@
           <div class="panel-head">
             <h2 class="card-title" id="headers-detail-title" data-i18n="headers.detailTitle">Header checklist</h2>
             <span class="status-badge" id="headers-status" hidden></span>
+            <button type="button" class="btn btn-ghost btn-sm" id="headers-copy-summary-btn" data-i18n="tools.copySummary" hidden>Copy</button>
           </div>
           <div class="lookup-form headers-form">
             <input type="text" id="headers-url-input" class="input input-wide" placeholder="example.com" value="" aria-label="Target website URL for security headers scan">
@@ -507,7 +528,9 @@
               <button class="btn btn-small" data-headers-example="wikipedia.org">wikipedia.org</button>
             </div>
           </div>
+          <div class="headers-redirect-chain" id="headers-redirect-chain" hidden></div>
           <ul class="header-list hidden" id="headers-check-results" aria-labelledby="headers-detail-title"></ul>
+          <div class="headers-cookies" id="headers-cookies" hidden></div>
         </div>
 
         <div class="readout-panel">
@@ -553,6 +576,11 @@
                 <option value="CNAME">CNAME</option>
                 <option value="SOA">SOA</option>
                 <option value="SRV">SRV</option>
+                <option value="CAA">CAA</option>
+                <option value="HTTPS">HTTPS</option>
+                <option value="DS">DS</option>
+                <option value="DNSKEY">DNSKEY</option>
+                <option value="TLSA">TLSA</option>
                 <option value="PTR" id="dns-ptr-option" data-i18n="dns.ptrReverse">PTR (Reverse)</option>
                 <option value="ALL" id="dns-all-option" data-i18n="dns.allRecords">All Records</option>
               </select>
@@ -574,6 +602,14 @@
           <div class="workstation-panel" id="dns-panel-compare" role="tabpanel" aria-labelledby="tab-tool-compare" hidden>
             <div class="lookup-form">
               <input type="text" id="dns-compare-domain" class="input input-wide" placeholder="example.com" value="example.com" aria-label="Domain name to compare across resolvers">
+              <select id="dns-compare-type" class="input select" aria-label="DNS record type to compare">
+                <option value="A">A</option>
+                <option value="AAAA">AAAA</option>
+                <option value="TXT">TXT</option>
+                <option value="MX">MX</option>
+                <option value="CNAME">CNAME</option>
+                <option value="NS">NS</option>
+              </select>
               <button id="dns-compare-btn" data-i18n="dns.compareBtn" class="btn">Compare Resolvers</button>
             </div>
             <div id="dns-compare-results" class="lookup-results hidden"></div>
@@ -652,11 +688,29 @@
   <footer class="footer">
     <p class="footer-text" id="footer-text" data-i18n="footer.text">NetCheck — browser-based DNS, speed, ad-block &amp; header diagnostics. See About for what leaves this browser.</p>
     <a href="#about" class="footer-link" data-show="about" data-i18n="footer.about">About &amp; privacy</a>
+    <button type="button" class="footer-link footer-link-btn" id="shortcuts-open-btn" data-i18n="footer.shortcuts">Shortcuts (?)</button>
     <a href="https://github.com/acchuang/netcheck" target="_blank" rel="noopener noreferrer" class="footer-link">
       <svg class="footer-gh-icon" viewBox="0 0 24 24" fill="currentColor"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg>
       GitHub
     </a>
   </footer>
+
+  <div class="shortcuts-backdrop" id="shortcuts-dialog" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title" hidden>
+    <div class="card shortcuts-dialog">
+      <div class="card-header">
+        <h2 class="card-title" id="shortcuts-title" data-i18n="shortcuts.title">Keyboard Shortcuts</h2>
+        <button type="button" class="btn btn-ghost btn-sm" id="shortcuts-close-btn" data-i18n="shortcuts.close">Close</button>
+      </div>
+      <div class="card-body">
+        <ul class="shortcuts-list">
+          <li><kbd>1</kbd>–<kbd>4</kbd> <span data-i18n="shortcuts.tabs">Switch stations (DNS, Speed, Ad Block, Tools)</span></li>
+          <li><kbd>R</kbd> <span data-i18n="shortcuts.run">Run active station (or focus URL input)</span></li>
+          <li><kbd>?</kbd> <span data-i18n="shortcuts.toggle">Toggle this shortcuts overlay</span></li>
+          <li><kbd>Esc</kbd> <span data-i18n="shortcuts.esc">Close menu, tooltip, or dialog</span></li>
+        </ul>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/src/client/app.ts"></script>
 </body>

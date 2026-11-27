@@ -2,26 +2,47 @@ import { t, onLocaleChange } from "./i18n.ts";
 import { html, setHtml, type Safe } from "./html.ts";
 import { createCheckItem } from "./ui-utils.ts";
 import { RR_NAMES } from "../shared/dns-wire.ts";
-import { DnsCheck, type DnsResult } from "./dns-check.ts";
+import { evaluateEmailHealth, type EmailHealthInput, type EmailHealthItem } from "../shared/email-health.ts";
+import { DnsCheck } from "./dns-check.ts";
 
 let lastLookup: { domain: string; data: Record<string, any> } | null = null;
-let lastCompare: CompareResult[] | null = null;
-let lastHealth: Parameters<typeof renderHealthResults> | null = null;
+let lastCompare: { domain: string; type: string; results: CompareResult[] } | null = null;
+let lastHealth: EmailHealthInput | null = null;
 
 onLocaleChange(() => {
   if (lastLookup) renderLookupResults(lastLookup.domain, lastLookup.data);
-  if (lastCompare) renderCompareResults(lastCompare);
-  if (lastHealth) renderHealthResults(...lastHealth);
+  if (lastCompare) renderCompareResults(lastCompare.domain, lastCompare.type, lastCompare.results);
+  if (lastHealth) renderHealthResults(lastHealth);
 });
 
 interface CompareResult {
   name: string;
   ok: boolean;
   ips: string[];
+  latency?: number | null;
+  ttl?: number | null;
+}
+
+function bindCopyButton(btn: HTMLButtonElement | null, getText: () => string): void {
+  if (!btn) return;
+  btn.addEventListener("click", async () => {
+    const text = getText();
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      btn.textContent = t("dns.copied");
+      btn.classList.add("btn-copied");
+      setTimeout(() => {
+        btn.textContent = t("tools.copySummary");
+        btn.classList.remove("btn-copied");
+      }, 2000);
+    } catch { /* ignore clipboard errors */ }
+  });
 }
 
 export async function runDnsCompare(): Promise<void> {
   const domain = (document.getElementById("dns-compare-domain") as HTMLInputElement).value.trim();
+  const type = (document.getElementById("dns-compare-type") as HTMLSelectElement | null)?.value || "A";
   if (!domain) return;
 
   const container = document.getElementById("dns-compare-results")!;
@@ -29,7 +50,7 @@ export async function runDnsCompare(): Promise<void> {
   setHtml(container, html`<p class="info-muted">${t("dns.comparing")}</p>`);
 
   try {
-    const res = await fetch(`/api/dns/compare?domain=${encodeURIComponent(domain)}`);
+    const res = await fetch(`/api/dns/compare?domain=${encodeURIComponent(domain)}&type=${encodeURIComponent(type)}`);
     if (!res.ok) {
       lastCompare = null;
       const msg = res.status === 429
@@ -46,15 +67,15 @@ export async function runDnsCompare(): Promise<void> {
       setHtml(container, html`<p class="error-message">${t("dns.failed")}</p>`);
       return;
     }
-    lastCompare = data as CompareResult[];
-    renderCompareResults(lastCompare);
+    lastCompare = { domain, type, results: data as CompareResult[] };
+    renderCompareResults(domain, type, lastCompare.results);
   } catch {
     lastCompare = null;
     setHtml(container, html`<p class="error-message">${t("dns.failed")}</p>`);
   }
 }
 
-function renderCompareResults(results: CompareResult[]): void {
+function renderCompareResults(domain: string, type: string, results: CompareResult[]): void {
   const container = document.getElementById("dns-compare-results")!;
   container.classList.remove("hidden");
 
@@ -65,14 +86,31 @@ function renderCompareResults(results: CompareResult[]): void {
   const majority = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
   const allAgree = answering.length > 0 && answering.every((r) => sig(r) === majority);
 
-  setHtml(container, html`<p class="info-muted">${t(allAgree ? "dns.compareAllMatch" : "dns.compareMismatch")}</p>`);
+  setHtml(container, html`
+    <div class="tool-result-head">
+      <p class="info-muted">${t(allAgree ? "dns.compareAllMatch" : "dns.compareMismatch")}</p>
+      <button type="button" class="btn btn-ghost btn-sm" id="dns-compare-copy-btn">${t("tools.copySummary")}</button>
+    </div>
+  `);
   results.forEach((r) => {
     let status: "pass" | "warn" | "fail";
     let value: string;
     if (!r.ok) { status = "fail"; value = t("dns.compareUnreachable"); }
-    else if (r.ips.length === 0) { status = "warn"; value = t("dns.compareNoAnswer"); }
+    else if (r.ips.length === 0) { status = "warn"; value = t("dns.compareNoAnswerType", type); }
     else { status = sig(r) === majority ? "pass" : "warn"; value = r.ips.join(", "); }
-    container.appendChild(createCheckItem(status, r.name, value));
+    const meta: string[] = [];
+    if (r.latency != null) meta.push(`${r.latency}ms`);
+    if (r.ttl != null) meta.push(`TTL ${r.ttl}s`);
+    container.appendChild(createCheckItem(status, r.name, value, meta.length ? meta.join(" · ") : undefined));
+  });
+
+  bindCopyButton(document.getElementById("dns-compare-copy-btn") as HTMLButtonElement | null, () => {
+    const lines = [`DNS Compare (${domain} ${type})`];
+    for (const r of results) {
+      const val = !r.ok ? "unreachable" : r.ips.length ? r.ips.join(", ") : "no answer";
+      lines.push(`- ${r.name}: ${val}${r.latency != null ? ` (${r.latency}ms)` : ""}`);
+    }
+    return lines.join("\n");
   });
 }
 
@@ -86,86 +124,57 @@ export async function runDomainHealthCheck(): Promise<void> {
   setHtml(container, html`<p class="info-muted">${t("dns.healthChecking")}</p>`);
 
   try {
-    const [mx, txt, dmarc, dkim] = await Promise.all([
-      DnsCheck.lookupDns(domain, "MX"),
-      DnsCheck.lookupDns(domain, "TXT"),
-      DnsCheck.lookupDns(`_dmarc.${domain}`, "TXT"),
-      selector ? DnsCheck.lookupDns(`${selector}._domainkey.${domain}`, "TXT") : Promise.resolve(null),
-    ]);
-    const firstErr = [mx, txt, dmarc, dkim].find((r) => r?.transportError);
-    if (firstErr) {
+    const qs = new URLSearchParams({ domain });
+    if (selector) qs.set("selector", selector);
+    const res = await fetch(`/api/dns/health?${qs.toString()}`, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) {
       lastHealth = null;
-      setHtml(container, html`<p class="error-message">${firstErr.error || t("dns.failed")}</p>`);
+      const msg = res.status === 429
+        ? t("dns.err.rateLimit")
+        : res.status === 400
+          ? t("dns.err.invalidInput")
+          : t("dns.failed");
+      setHtml(container, html`<p class="error-message">${msg}</p>`);
       return;
     }
-    lastHealth = [domain, mx, txt, dmarc, dkim, selector];
-    renderHealthResults(...lastHealth);
+    const data = (await res.json()) as EmailHealthInput;
+    lastHealth = data;
+    renderHealthResults(data);
   } catch {
     lastHealth = null;
     setHtml(container, html`<p class="error-message">${t("dns.failed")}</p>`);
   }
 }
 
-function renderHealthResults(
-  domain: string,
-  mx: DnsResult,
-  txt: DnsResult,
-  dmarc: DnsResult,
-  dkim: DnsResult | null,
-  selector: string
-): void {
+function itemLabel(item: EmailHealthItem): string {
+  return item.id === "nxdomain" ? item.labelKey : t(item.labelKey);
+}
+
+function itemValue(item: EmailHealthItem): string {
+  return item.valueArgs ? t(item.valueKey, ...item.valueArgs) : t(item.valueKey);
+}
+
+function renderHealthResults(input: EmailHealthInput): void {
   const container = document.getElementById("dns-health-results")!;
-  container.innerHTML = "";
+  const items = evaluateEmailHealth(input);
+  setHtml(container, html`
+    <div class="tool-result-head">
+      <span class="info-muted">${input.domain}</span>
+      <button type="button" class="btn btn-ghost btn-sm" id="dns-health-copy-btn">${t("tools.copySummary")}</button>
+    </div>
+  `);
 
-  if (mx.Status === 3 && txt.Status === 3) {
-    container.appendChild(createCheckItem("fail", domain, t("dns.err.nxdomain", domain)));
-    return;
+  for (const item of items) {
+    container.appendChild(createCheckItem(item.status, itemLabel(item), itemValue(item), item.sublabel));
   }
 
-  const mxHosts = (mx.Answer || []).filter((a) => a.type === 15);
-  if (mxHosts.length === 0) {
-    container.appendChild(createCheckItem("fail", t("dns.healthMx"), t("dns.healthMxNone")));
-  } else {
-    container.appendChild(createCheckItem(
-      "pass", t("dns.healthMx"), t("dns.healthMxFound", mxHosts.length),
-      mxHosts.map((a) => a.data).join(", ")
-    ));
-  }
-
-  // TXT strings render dig-style as `"v=spf1 ..." ` — a leading quote is expected, not a parse failure.
-  const spfRecords = (txt.Answer || []).filter((a) => a.type === 16 && /^"?v=spf1\b/i.test(a.data));
-  if (spfRecords.length === 0) {
-    container.appendChild(createCheckItem("fail", t("dns.healthSpf"), t("dns.healthSpfNone")));
-  } else if (spfRecords.length > 1) {
-    container.appendChild(createCheckItem("warn", t("dns.healthSpf"), t("dns.healthSpfMultiple")));
-  } else if (/\+all\b/i.test(spfRecords[0].data)) {
-    container.appendChild(createCheckItem("warn", t("dns.healthSpf"), t("dns.healthSpfPermissive"), spfRecords[0].data));
-  } else {
-    container.appendChild(createCheckItem("pass", t("dns.healthSpf"), t("dns.healthSpfOk"), spfRecords[0].data));
-  }
-
-  const dmarcRecords = (dmarc.Answer || []).filter((a) => a.type === 16 && /v=dmarc1\b/i.test(a.data));
-  if (dmarcRecords.length === 0) {
-    container.appendChild(createCheckItem("fail", t("dns.healthDmarc"), t("dns.healthDmarcNone")));
-  } else {
-    const policy = /p=(\w+)/i.exec(dmarcRecords[0].data)?.[1] ?? "none";
-    if (policy.toLowerCase() === "none") {
-      container.appendChild(createCheckItem("warn", t("dns.healthDmarc"), t("dns.healthDmarcWeak"), dmarcRecords[0].data));
-    } else {
-      container.appendChild(createCheckItem("pass", t("dns.healthDmarc"), t("dns.healthDmarcOk", policy), dmarcRecords[0].data));
+  bindCopyButton(document.getElementById("dns-health-copy-btn") as HTMLButtonElement | null, () => {
+    const lines = [`Domain Email Health (${input.domain})`];
+    for (const item of items) {
+      lines.push(`- ${itemLabel(item)} [${item.status}]: ${itemValue(item)}${item.sublabel ? ` — ${item.sublabel}` : ""}`);
     }
-  }
-
-  if (!selector) {
-    container.appendChild(createCheckItem("warn", t("dns.healthDkim"), t("dns.healthDkimNoSelector")));
-  } else {
-    const dkimRecords = (dkim?.Answer || []).filter((a) => a.type === 16);
-    if (dkimRecords.length === 0) {
-      container.appendChild(createCheckItem("fail", t("dns.healthDkim"), t("dns.healthDkimNone", selector)));
-    } else {
-      container.appendChild(createCheckItem("pass", t("dns.healthDkim"), t("dns.healthDkimFound", selector), dkimRecords[0].data));
-    }
-  }
+    return lines.join("\n");
+  });
 }
 
 export async function runDnsLookup(): Promise<void> {

@@ -14,7 +14,7 @@ import { isIp } from "./ip-classify.ts";
 
 const RR_TYPES: Record<string, number> = {
   A: 1, NS: 2, CNAME: 5, SOA: 6, PTR: 12, MX: 15, TXT: 16,
-  AAAA: 28, SRV: 33, DS: 43, DNSKEY: 48, HTTPS: 65,
+  AAAA: 28, SRV: 33, DS: 43, DNSKEY: 48, TLSA: 52, SVCB: 64, HTTPS: 65, CAA: 257,
 };
 
 export const RR_NAMES: Record<number, string> = Object.fromEntries(
@@ -205,6 +205,71 @@ function formatRdata(buf: Uint8Array, type: number, start: number, len: number):
     case 33: { // SRV
       cur.pos = start + 6;
       return `${u16(buf, start)} ${u16(buf, start + 2)} ${u16(buf, start + 4)} ${readName(buf, cur)}`;
+    }
+    case 43: { // DS: key-tag(2) alg(1) digest-type(1) digest(...)
+      if (len < 4) return toHex(rdata);
+      return `${u16(buf, start)} ${buf[start + 2]} ${buf[start + 3]} ${toHex(buf.subarray(start + 4, start + len))}`;
+    }
+    case 48: { // DNSKEY: flags(2) proto(1) alg(1) pubkey(...)
+      if (len < 4) return toHex(rdata);
+      const b64 = btoa(String.fromCharCode(...buf.subarray(start + 4, start + len)));
+      return `${u16(buf, start)} ${buf[start + 2]} ${buf[start + 3]} ${b64}`;
+    }
+    case 52: { // TLSA: usage(1) selector(1) matching(1) cert(...)
+      if (len < 3) return toHex(rdata);
+      return `${buf[start]} ${buf[start + 1]} ${buf[start + 2]} ${toHex(buf.subarray(start + 3, start + len))}`;
+    }
+    case 64: case 65: { // SVCB / HTTPS: priority(2) target(name) params(...)
+      if (len < 3) return toHex(rdata);
+      const priority = u16(buf, start);
+      cur.pos = start + 2;
+      const target = readName(buf, cur);
+      const params: string[] = [];
+      let p = cur.pos;
+      while (p + 4 <= start + len) {
+        const key = u16(buf, p);
+        const plen = u16(buf, p + 2);
+        p += 4;
+        if (p + plen > start + len) break;
+        const val = buf.subarray(p, p + plen);
+        if (key === 1) { // alpn
+          const list: string[] = [];
+          let q = 0;
+          while (q < val.length) {
+            const al = val[q];
+            q += 1;
+            if (q + al > val.length) break;
+            list.push(new TextDecoder().decode(val.subarray(q, q + al)));
+            q += al;
+          }
+          params.push(`alpn=${list.join(",")}`);
+        } else if (key === 3) { // port
+          if (plen === 2) params.push(`port=${u16(buf, p)}`);
+        } else if (key === 4) { // ipv4hint
+          const ips: string[] = [];
+          for (let q = 0; q + 4 <= val.length; q += 4) ips.push(Array.from(val.subarray(q, q + 4)).join("."));
+          params.push(`ipv4hint=${ips.join(",")}`);
+        } else if (key === 5) { // ech
+          params.push(`ech=${btoa(String.fromCharCode(...val))}`);
+        } else if (key === 6) { // ipv6hint
+          const ips: string[] = [];
+          for (let q = 0; q + 16 <= val.length; q += 16) ips.push(formatIpv6(val.subarray(q, q + 16)));
+          params.push(`ipv6hint=${ips.join(",")}`);
+        } else {
+          params.push(`key${key}=${toHex(val)}`);
+        }
+        p += plen;
+      }
+      return [String(priority), target, ...params].join(" ");
+    }
+    case 257: { // CAA: flags(1) tag-len(1) tag(tag-len) value(...)
+      if (len < 2) return toHex(rdata);
+      const flags = buf[start];
+      const tagLen = buf[start + 1];
+      if (start + 2 + tagLen > start + len) return toHex(rdata);
+      const tag = new TextDecoder().decode(buf.subarray(start + 2, start + 2 + tagLen));
+      const val = new TextDecoder().decode(buf.subarray(start + 2 + tagLen, start + len));
+      return `${flags} ${tag} "${val}"`;
     }
     default:
       return toHex(rdata);

@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  SpeedTest, SERVERS, jitterOf, mbps, streamsFor, worseLoadedLatency, combineSignal,
+  SpeedTest, SERVERS, jitterOf, mbps, streamsFor, worseLoadedLatency, combineSignal, uploadOnce, getServer,
   MEASURE_FROM_BYTES, MEASURED_STREAMS, type SpeedTestResults,
 } from "../src/client/speed-test.ts";
 import { planSpeedSuggestions } from "../src/client/speed-ui.ts";
@@ -174,6 +174,23 @@ test("SpeedTest.run uses a warm-up ping before timing idle latency", async () =>
     assert.equal(res.colo, "MEL");
     assert.ok(pingCalls >= 11, `expected 1 warm-up + 10 timed pings, got ${pingCalls}`);
     assert.ok(res.latency !== null && res.latency < 50, `cold first ping leaked into latency: ${res.latency}ms`);
+    assert.ok(res.downloadBufferbloat == null || res.downloadBufferbloat >= 0);
+    assert.ok(res.uploadBufferbloat == null || res.uploadBufferbloat >= 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("uploadOnce uses fetch fallback when XMLHttpRequest is absent and rejects non-ok responses", async () => {
+  const realFetch = globalThis.fetch;
+  let seenBytes = 0;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ bytes: 1024 }), { status: 200 })) as typeof fetch;
+  try {
+    await uploadOnce(getServer("edge"), 1024, AbortSignal.timeout(2000), (n) => { seenBytes += n; });
+    assert.equal(seenBytes, 1024);
+
+    globalThis.fetch = (async () => new Response("rate limited", { status: 429 })) as typeof fetch;
+    await assert.rejects(() => uploadOnce(getServer("edge"), 1024, AbortSignal.timeout(2000), () => {}), /upload 429/);
   } finally {
     globalThis.fetch = realFetch;
   }

@@ -99,6 +99,19 @@ interface ProbeTarget {
   height?: number;
 }
 
+export function parseCustomProbeUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(withHttpsScheme(trimmed));
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!parsed.hostname) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
 export function hiddenTestContainer(): HTMLDivElement {
   const container = document.createElement("div");
   container.style.cssText = "position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;overflow:hidden;";
@@ -296,17 +309,22 @@ export const AdBlockTest = {
 
   // Feature 1: test a user-supplied URL as script + image
   async testCustomUrl(rawUrl: string): Promise<TestWithResult[]> {
-    const url = withHttpsScheme(rawUrl.trim());
+    const url = parseCustomProbeUrl(rawUrl);
+    if (!url) throw new Error("Invalid URL");
     const container = hiddenTestContainer();
 
-    const scriptRes = await probeTest({ type: "preload-script", url }, container);
-    const imageRes = await probeTest({ type: "image", url }, container);
-
-    container.remove();
-    return [
-      { name: `${url} (script)`, type: "script", url, ...scriptRes },
-      { name: `${url} (image)`, type: "image", url, ...imageRes },
-    ];
+    try {
+      const [scriptRes, imageRes] = await Promise.all([
+        probeTest({ type: "preload-script", url }, container),
+        probeTest({ type: "image", url }, container),
+      ]);
+      return [
+        { name: `${url} (script)`, type: "script", url, ...scriptRes },
+        { name: `${url} (image)`, type: "image", url, ...imageRes },
+      ];
+    } finally {
+      container.remove();
+    }
   },
 
   /**

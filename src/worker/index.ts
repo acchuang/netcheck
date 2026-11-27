@@ -3,7 +3,7 @@ import {
   dohQuery, parseWhoami, DNSSEC_BOGUS_DOMAIN, ECS_PROBE_DOMAIN, AD_PROBE_DOMAIN, type DnsMessage,
 } from "../shared/dns-wire.ts";
 import { ipScope, isIp, toReversePtrName } from "../shared/ip-classify.ts";
-import { evaluateHeaders } from "../shared/headers-grade.ts";
+import { evaluateCookies, evaluateHeaders } from "../shared/headers-grade.ts";
 import { rdapCountry } from "../shared/rdap.ts";
 import { withHttpsScheme } from "../shared/url.ts";
 
@@ -73,6 +73,11 @@ export default {
     if (url.pathname === "/api/dns/compare") {
       if (await isRateLimited(env, clientIp, "dns")) return rateLimitedResponse();
       return handleDnsCompare(url);
+    }
+
+    if (url.pathname === "/api/dns/health") {
+      if (await isRateLimited(env, clientIp, "dns")) return rateLimitedResponse();
+      return handleDnsHealth(url);
     }
 
     if (url.pathname === "/api/speedtest/ping") {
@@ -166,7 +171,10 @@ function isValidHostname(name: string): boolean {
   return HOSTNAME_RE.test(name);
 }
 
-const SINGLE_DNS_TYPES = new Set(["A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA", "SRV", "PTR"]);
+const SINGLE_DNS_TYPES = new Set([
+  "A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA", "SRV", "PTR",
+  "CAA", "HTTPS", "DS", "DNSKEY", "TLSA",
+]);
 const ALL_DNS_TYPES = ["A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA"] as const;
 
 async function handleDnsCheck(request: Request): Promise<Response> {
@@ -309,7 +317,7 @@ interface ResolverProbe extends ResolverInfo {
   filtering: boolean;
 }
 
-// 5 subrequests per resolver x 8 resolvers = 40, under the 50 of the Workers
+// 4 subrequests per resolver x 8 resolvers = 32, under the 50 of the Workers
 // free plan. Add probes here with that ceiling in mind.
 async function testOneResolver(resolver: ResolverInfo): Promise<ResolverProbe> {
   const base: ResolverProbe = {
@@ -331,11 +339,6 @@ async function testOneResolver(resolver: ResolverInfo): Promise<ResolverProbe> {
     return base;
   }
   if (control.Status !== 0) return base;
-
-  // The control query paid for connection setup. Repeat it alone, before the
-  // parallel batch: concurrent requests each open their own connection, so only
-  // a sequential repeat reuses the idle one and times the resolver itself.
-  const warm = await dohQuery(resolver.host, "example.com", "A", { dnssecOk: true, timeoutMs: 4000 }).catch(() => null);
 
   const [bogus, whoami, filter] = await Promise.all([
     dohQuery(resolver.host, DNSSEC_BOGUS_DOMAIN, "A", { dnssecOk: true, timeoutMs: 4000 }).catch(() => null),
@@ -366,10 +369,12 @@ async function testOneResolver(resolver: ResolverInfo): Promise<ResolverProbe> {
       filter.Answer.some((a) => a.data === "0.0.0.0" || a.data === "127.0.0.1" || a.data === "::")
     : false;
 
+  // Worker edge-to-resolver latency is discarded client-side in refineFromBrowser
+  // so visitors never see Cloudflare's ~1 ms edge hop presented as their own.
   return {
     ...base,
     reachable: true,
-    latency: warm ? Math.min(control.latency, warm.latency) : control.latency,
+    latency: null,
     validatesDnssec,
     dnssecDetail,
     forwardsEcs: whoami ? ecsSubnet !== null : null,
@@ -384,23 +389,59 @@ async function handleResolverCheck(): Promise<Response> {
   return Response.json(results, { headers: corsHeaders() });
 }
 
+const COMPARE_DNS_TYPES = new Set(["A", "AAAA", "TXT", "MX", "CNAME", "NS"]);
+
 // Resolve the same domain through every resolver so the client can diff
 // answers (hijack / captive-portal signal; CDN geo-routing causes benign diffs).
 async function handleDnsCompare(url: URL): Promise<Response> {
-  const domain = url.searchParams.get("domain") || "example.com";
+  const domain = (url.searchParams.get("domain") || "example.com").trim();
+  const type = (url.searchParams.get("type") || "A").trim().toUpperCase();
   if (!isValidHostname(domain)) {
     return Response.json({ error: "Invalid domain" }, { status: 400, headers: corsHeaders() });
   }
+  if (!COMPARE_DNS_TYPES.has(type)) {
+    return Response.json({ error: "Invalid record type" }, { status: 400, headers: corsHeaders() });
+  }
   const results = await Promise.all(RESOLVERS.map(async (r) => {
     try {
-      const msg = await dohQuery(r.host, domain, "A", { timeoutMs: 4000 });
-      const ips = msg.Answer.filter((a) => a.type === 1).map((a) => a.data).sort();
-      return { name: r.name, ok: true, ips };
+      const msg = await dohQuery(r.host, domain, type, { timeoutMs: 4000 });
+      const ips = msg.Answer.map((a) => a.data).sort();
+      const ttl = msg.Answer.length > 0 ? Math.min(...msg.Answer.map((a) => a.TTL)) : null;
+      return { name: r.name, ok: true, ips, latency: msg.latency, ttl };
     } catch {
-      return { name: r.name, ok: false, ips: [] as string[] };
+      return { name: r.name, ok: false, ips: [] as string[], latency: null, ttl: null };
     }
   }));
   return Response.json(results, { headers: corsHeaders() });
+}
+
+async function handleDnsHealth(url: URL): Promise<Response> {
+  const domain = (url.searchParams.get("domain") || "example.com").trim();
+  const selector = (url.searchParams.get("selector") || "").trim();
+  if (!isValidHostname(domain)) {
+    return Response.json({ error: "Invalid domain" }, { status: 400, headers: corsHeaders() });
+  }
+  if (selector && !isValidHostname(`${selector}._domainkey.${domain}`)) {
+    return Response.json({ error: "Invalid selector" }, { status: 400, headers: corsHeaders() });
+  }
+
+  try {
+    const emptyMsg: DnsMessage = { Status: 0, rcodeName: "NOERROR", AD: false, CD: false, Answer: [], Authority: [], ede: null };
+    const [mx, txt, dmarc, mtaSts, tlsRpt, dkim] = await Promise.all([
+      dohQuery("cloudflare-dns.com", domain, "MX", { timeoutMs: 5000 }).catch(() => emptyMsg),
+      dohQuery("cloudflare-dns.com", domain, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg),
+      dohQuery("cloudflare-dns.com", `_dmarc.${domain}`, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg),
+      dohQuery("cloudflare-dns.com", `_mta-sts.${domain}`, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg),
+      dohQuery("cloudflare-dns.com", `_smtp._tls.${domain}`, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg),
+      selector
+        ? dohQuery("cloudflare-dns.com", `${selector}._domainkey.${domain}`, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg)
+        : Promise.resolve(null),
+    ]);
+    return Response.json({ domain, selector, mx, txt, dmarc, mtaSts, tlsRpt, dkim }, { headers: corsHeaders() });
+  } catch (err) {
+    console.error("DNS health lookup error:", err);
+    return Response.json({ error: "DNS lookup failed" }, { status: 500, headers: corsHeaders() });
+  }
 }
 
 // --- SSRF guard ---
@@ -506,13 +547,17 @@ async function isRateLimited(env: Env | undefined, ip: string, bucket: keyof typ
   const now = Date.now();
   const entry = rateBuckets.get(key);
   if (!entry || now > entry.resetAt) {
+    if (rateBuckets.size >= 10_000) {
+      for (const [k, e] of rateBuckets) if (now > e.resetAt) rateBuckets.delete(k);
+      if (rateBuckets.size >= 10_000) {
+        const oldest = rateBuckets.keys().next().value;
+        if (oldest !== undefined) rateBuckets.delete(oldest);
+      }
+    }
     rateBuckets.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
     return false;
   }
   entry.count += 1;
-  if (rateBuckets.size > 10_000) {
-    for (const [k, e] of rateBuckets) if (now > e.resetAt) rateBuckets.delete(k);
-  }
   return entry.count > RATE_LIMITS[bucket];
 }
 
@@ -726,6 +771,7 @@ async function handleHeadersCheck(request: Request): Promise<Response> {
   try {
     let currentUrl = targetUrl;
     let res: Response | null = null;
+    const redirectChain: { url: string; status: number }[] = [];
     const MAX_REDIRECTS = 5;
 
     for (let redirectCount = 0; redirectCount <= MAX_REDIRECTS; redirectCount++) {
@@ -748,6 +794,7 @@ async function handleHeadersCheck(request: Request): Promise<Response> {
         await res.body?.cancel();
         const location = res.headers.get("location");
         if (!location) break;
+        redirectChain.push({ url: currentUrl, status: res.status });
         try {
           const nextUrl = new URL(location, currentUrl);
           if (nextUrl.protocol !== "http:" && nextUrl.protocol !== "https:") {
@@ -776,9 +823,13 @@ async function handleHeadersCheck(request: Request): Promise<Response> {
     for (const [key, value] of res.headers) {
       headers[key.toLowerCase()] = value;
     }
+    const rawSetCookies = typeof (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === "function"
+      ? (res.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+      : (res.headers.get("set-cookie") ? [res.headers.get("set-cookie")!] : []);
     await res.body?.cancel();
 
     const { grade, score, checks } = evaluateHeaders(headers);
+    const cookies = evaluateCookies(rawSetCookies);
 
     return Response.json({
       url: currentUrl,
@@ -786,6 +837,8 @@ async function handleHeadersCheck(request: Request): Promise<Response> {
       grade,
       score,
       checks,
+      redirectChain,
+      cookies,
       server: headers["server"] || null,
       poweredBy: headers["x-powered-by"] || null,
     }, { headers: corsHeaders() });

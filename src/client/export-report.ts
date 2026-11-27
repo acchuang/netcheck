@@ -8,11 +8,24 @@ import { summarizeFingerprint, type FingerprintSignal } from "./fingerprint.ts";
 import { getLastHeadersResult, type HeadersResponse } from "./headers-check.ts";
 import { escapeHtml } from "./html.ts";
 import { getDnsReport } from "./dns-check.ts";
-import { ipFields, resolverRows, ecsView, ecsSummary, securityRows, tellRows, type RowStatus } from "./dns-report.ts";
+import { ipFields, resolverRows, ecsView, ecsSummary, securityRows, tellRows, clientHeaderRows, type RowStatus } from "./dns-report.ts";
 import { dohVerdict, ipFamily, isIp } from "../shared/ip-classify.ts";
 
 const REPORT_URL = "https://netcheck.oilygold.xyz";
 const DASH = "—";
+let exportNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+function showExportNotice(message: string): void {
+  const notice = document.getElementById("export-notice");
+  if (!notice) return;
+  notice.textContent = message;
+  notice.hidden = false;
+  if (exportNoticeTimer) clearTimeout(exportNoticeTimer);
+  exportNoticeTimer = setTimeout(() => {
+    notice.hidden = true;
+    exportNoticeTimer = null;
+  }, 5000);
+}
 
 type CheckStatus = RowStatus;
 
@@ -58,10 +71,12 @@ interface DnsData {
   colo: string;
   http: string;
   tls: string;
+  tlsCipher: string;
   observedResolvers: ObservedResolverItem[];
   resolvers: DnsCheckItem[];
   security: DnsCheckItem[];
   tells: DnsCheckItem[];
+  clientHeaders: DnsCheckItem[];
   ecs: DnsCheckItem[];
   ecsSummary: string;
 }
@@ -75,6 +90,8 @@ interface SpeedData {
   failedProbes: number | null;
   loadedLatency: number | null;
   bufferbloatIncrease: number | null;
+  downloadBufferbloat: number | null;
+  uploadBufferbloat: number | null;
   bufferbloatGrade: SpeedGrade | null;
   grade: SpeedGrade | null;
   tested: boolean;
@@ -147,10 +164,12 @@ export const ReportExporter = {
       colo: f.colo,
       http: f.http,
       tls: f.tls,
+      tlsCipher: f.tlsCipher,
       observedResolvers,
       resolvers: resolverRows(resolvers).map(item),
       security: securityRows(rep.security ?? []).map((r) => item({ ...r, value: r.sublabel ?? r.value })),
       tells: tellRows(rep.tells ?? []).map((r) => item({ ...r, label: `${r.label} (${r.value})`, value: r.sublabel ?? "" })),
+      clientHeaders: rep.clientHeaders ? clientHeaderRows(rep.clientHeaders).map(item) : [],
       ecs: ecs.rows.map(item),
       ecsSummary: rep.resolvers ? ecsSummary(ecs) : "",
     };
@@ -169,6 +188,8 @@ export const ReportExporter = {
       failedProbes: sr.failedProbes,
       loadedLatency: sr.loadedLatency,
       bufferbloatIncrease: sr.bufferbloatIncrease,
+      downloadBufferbloat: sr.downloadBufferbloat ?? null,
+      uploadBufferbloat: sr.uploadBufferbloat ?? null,
       bufferbloatGrade: sr.bufferbloatIncrease != null ? SpeedTest.getBufferbloatGrade(sr.bufferbloatIncrease) : null,
       grade: sr.download != null ? SpeedTest.getGrade(sr.download) : null,
       tested: sr.download != null || sr.upload != null || sr.latency != null,
@@ -216,6 +237,7 @@ export const ReportExporter = {
     ln(`| ${t("dns.colo")} | \`${safeCell(data.dns.colo)}\` |`);
     ln(`| ${t("dns.http")} | ${safeCell(data.dns.http)} |`);
     ln(`| ${t("dns.tls")} | ${safeCell(data.dns.tls)} |`);
+    ln(`| ${t("dns.tlsCipher")} | ${safeCell(data.dns.tlsCipher)} |`);
     ln();
 
     if (data.dns.observedResolvers.length > 0) {
@@ -268,6 +290,14 @@ export const ReportExporter = {
       ln();
     }
 
+    if (data.dns.clientHeaders.length > 0) {
+      ln(`### ${t("dns.clientHeadersTitle")}`);
+      ln(`| ${t("export.header")} | ${t("export.value")} | ${t("export.status")} |`);
+      ln("|--------|-------|--------|");
+      data.dns.clientHeaders.forEach((h) => ln(`| ${safeCell(h.label)} | ${safeCell(h.value)} | ${statusIcon(h.status)} |`));
+      ln();
+    }
+
     // Speed
     ln(`## ${t("export.speedSection")}`);
     ln();
@@ -291,7 +321,11 @@ export const ReportExporter = {
         const bbGrade = data.speed.bufferbloatGrade
           ? ` (${data.speed.bufferbloatGrade.grade} · ${t(data.speed.bufferbloatGrade.labelKey)})`
           : "";
-        ln(`| ${t("export.bufferbloat")} | +${data.speed.bufferbloatIncrease} ms${bbGrade} |`);
+        const bbDirs: string[] = [];
+        if (data.speed.downloadBufferbloat != null) bbDirs.push(`↓ +${data.speed.downloadBufferbloat} ms`);
+        if (data.speed.uploadBufferbloat != null) bbDirs.push(`↑ +${data.speed.uploadBufferbloat} ms`);
+        const dirSuffix = bbDirs.length > 0 ? ` [${bbDirs.join(", ")}]` : "";
+        ln(`| ${t("export.bufferbloat")} | +${data.speed.bufferbloatIncrease} ms${bbGrade}${dirSuffix} |`);
       }
       if (data.speed.grade) {
         ln(`| ${t("export.grade")} | **${data.speed.grade.grade}** · ${t(data.speed.grade.labelKey)} |`);
@@ -371,6 +405,10 @@ export const ReportExporter = {
       ln(`| ${t("export.grade")} | **${h.grade}** (${h.score.passed}/${h.score.total}) |`);
       if (h.server) ln(`| Server | ${safeCell(h.server)} |`);
       if (h.poweredBy) ln(`| X-Powered-By | ${safeCell(h.poweredBy)} |`);
+      if (h.redirectChain && h.redirectChain.length > 0) {
+        const chainStr = [...h.redirectChain.map((r) => `${r.url} (${r.status})`), `${h.url} (${h.statusCode})`].join(" -> ");
+        ln(`| ${t("headers.redirectChain")} | ${safeCell(chainStr)} |`);
+      }
       ln();
       ln(`| ${t("export.header")} | ${t("export.status")} | ${t("export.value")} |`);
       ln("|--------|--------|-------|");
@@ -470,7 +508,6 @@ export const ReportExporter = {
 </head>
 <body>
 ${html}
-<script>window.onload=()=>document.fonts.ready.then(()=>{window.print();window.onafterprint=()=>window.close();});</script>
 </body>
 </html>`;
   },
@@ -490,13 +527,39 @@ ${html}
     URL.revokeObjectURL(url);
   },
 
+  downloadJson(): void {
+    const data = this.collectData();
+    const json = JSON.stringify(data, null, 2);
+    const dateStr = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `netcheck-report-${dateStr}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  },
+
   downloadPdf(): void {
     const data = this.collectData();
     const html = this.generatePrintHtml(data);
     const win = window.open("", "_blank");
-    if (!win) { alert("Please allow popups to export PDF."); return; }
+    if (!win) {
+      showExportNotice(t("export.popupBlocked"));
+      return;
+    }
     win.document.write(html);
     win.document.close();
+    const triggerPrint = () => {
+      win.focus();
+      win.print();
+      win.onafterprint = () => win.close();
+    };
+    const fontsReady = win.document.fonts?.ready;
+    if (fontsReady) fontsReady.then(triggerPrint, triggerPrint);
+    else setTimeout(triggerPrint, 100);
   },
 
   showExportMenu(): void {

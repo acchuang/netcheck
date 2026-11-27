@@ -6,6 +6,7 @@ import { ReportExporter } from "./export-report.ts";
 import { initHeadersCheck } from "./headers-check.ts";
 import { initSnapshots } from "./snapshots.ts";
 import { initAdblockHistory } from "./adblock-history.ts";
+import { initDnsHistory } from "./dns-history.ts";
 import { renderSkeletonRows } from "./ui-utils.ts";
 import { startAdBlock, initAdblockUI, renderAdBlockIdle, refreshAdblockLocaleTexts } from "./adblock-ui.ts";
 import { initSpeedTest, startSpeedTab, refreshSpeedLocaleTexts } from "./speed-ui.ts";
@@ -97,16 +98,24 @@ function initTooltips(): void {
   });
 
   // Ensure all elements with data-tooltip are keyboard focusable
-  const makeFocusable = () => {
-    document.querySelectorAll<HTMLElement>("[data-tooltip]").forEach((el) => {
-      if (!el.hasAttribute("tabindex") && !["BUTTON", "INPUT", "SELECT", "A", "TEXTAREA"].includes(el.tagName)) {
-        el.setAttribute("tabindex", "0");
-        if (!el.hasAttribute("role")) el.setAttribute("role", "note");
-      }
-    });
+  const ensureFocusable = (el: HTMLElement) => {
+    if (!el.hasAttribute("tabindex") && !["BUTTON", "INPUT", "SELECT", "A", "TEXTAREA"].includes(el.tagName)) {
+      el.setAttribute("tabindex", "0");
+      if (!el.hasAttribute("role")) el.setAttribute("role", "note");
+    }
   };
-  makeFocusable();
-  const observer = new MutationObserver(makeFocusable);
+  const makeFocusableIn = (root: Element | Document) => {
+    if (root instanceof HTMLElement && root.hasAttribute("data-tooltip")) ensureFocusable(root);
+    root.querySelectorAll<HTMLElement>("[data-tooltip]").forEach(ensureFocusable);
+  };
+  makeFocusableIn(document);
+  const observer = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      for (const node of m.addedNodes) {
+        if (node instanceof Element) makeFocusableIn(node);
+      }
+    }
+  });
   observer.observe(document.body, { childList: true, subtree: true });
 }
 
@@ -120,7 +129,9 @@ document.addEventListener("DOMContentLoaded", () => {
   initHeadersCheck();
   initSnapshots();
   initAdblockHistory();
+  initDnsHistory();
   initAdblockUI();
+  initShortcuts();
 
   initDnsWorkstation();
 
@@ -215,6 +226,7 @@ function initTabs(): void {
       const format = btn.dataset.format;
       if (format === "markdown") ReportExporter.downloadMarkdown();
       else if (format === "pdf") ReportExporter.downloadPdf();
+      else if (format === "json") ReportExporter.downloadJson();
       ReportExporter.hideExportMenu();
     });
   });
@@ -308,6 +320,64 @@ function initDnsWorkstation(): void {
       }, 2000);
     } catch {
       // Ignore clipboard permission issues
+    }
+  });
+}
+
+function initShortcuts(): void {
+  const dialog = document.getElementById("shortcuts-dialog") as HTMLElement | null;
+  const openBtn = document.getElementById("shortcuts-open-btn") as HTMLButtonElement | null;
+  const closeBtn = document.getElementById("shortcuts-close-btn") as HTMLButtonElement | null;
+  let lastFocused: HTMLElement | null = null;
+
+  const openDialog = () => {
+    if (!dialog || !dialog.hidden) return;
+    lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.hidden = false;
+    closeBtn?.focus();
+  };
+
+  const closeDialog = () => {
+    if (!dialog || dialog.hidden) return;
+    dialog.hidden = true;
+    lastFocused?.focus();
+    lastFocused = null;
+  };
+
+  openBtn?.addEventListener("click", openDialog);
+  closeBtn?.addEventListener("click", closeDialog);
+  dialog?.addEventListener("click", (e) => {
+    if (e.target === dialog) closeDialog();
+  });
+
+  const tabKeys: Record<string, string> = { "1": "dns", "2": "speed", "3": "adblock", "4": "tools" };
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && dialog && !dialog.hidden) {
+      closeDialog();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const target = e.target as HTMLElement | null;
+    if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
+
+    if (tabKeys[e.key]) {
+      e.preventDefault();
+      showTab(tabKeys[e.key]);
+      return;
+    }
+    if (e.key === "?") {
+      e.preventDefault();
+      if (dialog && !dialog.hidden) closeDialog();
+      else openDialog();
+      return;
+    }
+    if (e.key.toLowerCase() === "r") {
+      const activeSection = document.querySelector<HTMLElement>(".section.active")?.id;
+      if (activeSection === "dns") (document.getElementById("dns-run-btn") as HTMLButtonElement | null)?.click();
+      else if (activeSection === "speed") (document.getElementById("speed-start-btn") as HTMLButtonElement | null)?.click();
+      else if (activeSection === "adblock") (document.getElementById("adblock-rerun-btn") as HTMLButtonElement | null)?.click();
+      else if (activeSection === "tools") (document.getElementById("headers-url-input") as HTMLInputElement | null)?.focus();
     }
   });
 }

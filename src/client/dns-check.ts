@@ -5,7 +5,8 @@ import {
   blankResult, emptyReport,
   type DnsReport, type IpData, type ProbeResult, type ResolverResult, type SecurityCheck, type SecurityStatus,
 } from "./dns-report.ts";
-import { renderIpv6, renderIpInfo, renderResolvers, renderObservedPath, revealObservedPath, renderEcs, renderSecurity, renderTells, renderDnsSuggestions } from "./dns-view.ts";
+import { renderIpv6, renderIpInfo, renderResolvers, renderObservedPath, revealObservedPath, renderEcs, renderSecurity, renderTells, renderClientHeaders, renderDnsSuggestions } from "./dns-view.ts";
+import { saveDnsSnapshot } from "./dns-history.ts";
 import { resetStation, lockHop, setFastest, setConditions, type HopState } from "./dns-station.ts";
 import { dohQuery, parseWhoami, ECS_PROBE_DOMAIN, toHex } from "../shared/dns-wire.ts";
 import { median } from "./speed-test.ts";
@@ -138,6 +139,17 @@ export const DnsCheck = {
       return await res.json();
     } catch {
       return { error: "Failed to detect IP" };
+    }
+  },
+
+  async detectClientHeaders(): Promise<Record<string, string> | null> {
+    try {
+      const res = await fetch("/api/headers");
+      if (!res.ok) return null;
+      const data = (await res.json()) as { headers?: Record<string, string> };
+      return data.headers ?? null;
+    } catch {
+      return null;
     }
   },
 
@@ -351,9 +363,62 @@ export const DnsCheck = {
     observed: ObservedResolver[] | null,
     client: { ipv4: string | null; ipv6: string | null }
   ): Promise<SecurityCheck[]> {
-    const checks: SecurityCheck[] = [];
+    const malwarePromise = (async (): Promise<SecurityCheck> => {
+      // Malware domain filtering — test through the USER's resolver (not Cloudflare's DoH).
+      // A no-cors fetch resolves the hostname via the user's configured DNS. Filtering
+      // resolvers (Quad9, Cloudflare Families, AdGuard, NextDNS) block this malware-test
+      // domain (return 0.0.0.0/NXDOMAIN) so the fetch rejects => filtered. Vanilla
+      // resolvers resolve it => fetch connects => not filtered. A rejection only
+      // means "filtered" if it was a fast refusal on a link that otherwise works:
+      // a timeout or a dead connection is the network failing, not the resolver
+      // blocking, and calling that "filtered" hands an offline visitor a green row.
+      try {
+        await fetch("https://malware.testcategory.com/pixel.png", {
+          mode: "no-cors",
+          signal: AbortSignal.timeout(4000),
+        });
+        return {
+          id: "malware",
+          status: "warn",
+          detailKey: "dns.malwareNotFiltered",
+        };
+      } catch (err) {
+        const timedOut = err instanceof DOMException && err.name === "TimeoutError";
+        const linkWorks = !timedOut && (await fetch("/manifest.json", { cache: "no-store", signal: AbortSignal.timeout(3000) }).then(() => true, () => false));
+        return linkWorks
+          ? { id: "malware", status: "pass", detailKey: "dns.malwareFiltered" }
+          : { id: "malware", status: "info", detailKey: "dns.malwareUnknown" };
+      }
+    })();
 
-    checks.push(await DnsCheck.checkVisitorDnssec());
+    // WebRTC. A LAN address is not the leak — everyone behind NAT has one, and
+    // it identifies nobody. The leak is a *public* candidate that disagrees
+    // with the address this site sees, i.e. the path around a VPN or proxy.
+    const webrtcPromise = (async (): Promise<SecurityCheck[]> => {
+      try {
+        const { leak, lanIps } = await DnsCheck.checkWebRtcLeak(client);
+        const rows: SecurityCheck[] = [{
+          id: "webrtc",
+          status: leak ? "fail" : "pass",
+          detailKey: leak ? "dns.webrtcLeak" : "dns.webrtcPass",
+          detailArg: leak ?? undefined,
+        }];
+        if (lanIps.length > 0) {
+          rows.push({ id: "lan", status: "info", detailKey: "dns.lanExposed", detailArg: lanIps.join(", ") });
+        }
+        return rows;
+      } catch {
+        return [{ id: "webrtc", status: "info", detailKey: "dns.webrtcUnknown" }];
+      }
+    })();
+
+    const [dnssecCheck, malwareCheck, webrtcChecks] = await Promise.all([
+      DnsCheck.checkVisitorDnssec(),
+      malwarePromise,
+      webrtcPromise,
+    ]);
+
+    const checks: SecurityCheck[] = [dnssecCheck];
 
     // Encrypted DNS. This used to be an unconditional pass, which only ever
     // meant "this page fetched a DoH endpoint" — a property of our own
@@ -394,50 +459,7 @@ export const DnsCheck = {
       }
     }
 
-    // Malware domain filtering — test through the USER's resolver (not Cloudflare's DoH).
-    // A no-cors fetch resolves the hostname via the user's configured DNS. Filtering
-    // resolvers (Quad9, Cloudflare Families, AdGuard, NextDNS) block this malware-test
-    // domain (return 0.0.0.0/NXDOMAIN) so the fetch rejects => filtered. Vanilla
-    // resolvers resolve it => fetch connects => not filtered. A rejection only
-    // means "filtered" if it was a fast refusal on a link that otherwise works:
-    // a timeout or a dead connection is the network failing, not the resolver
-    // blocking, and calling that "filtered" hands an offline visitor a green row.
-    try {
-      await fetch("https://malware.testcategory.com/pixel.png", {
-        mode: "no-cors",
-        signal: AbortSignal.timeout(4000),
-      });
-      checks.push({
-        id: "malware",
-        status: "warn",
-        detailKey: "dns.malwareNotFiltered",
-      });
-    } catch (err) {
-      const timedOut = err instanceof DOMException && err.name === "TimeoutError";
-      const linkWorks = !timedOut && (await fetch("/manifest.json", { cache: "no-store", signal: AbortSignal.timeout(3000) }).then(() => true, () => false));
-      checks.push(linkWorks
-        ? { id: "malware", status: "pass", detailKey: "dns.malwareFiltered" }
-        : { id: "malware", status: "info", detailKey: "dns.malwareUnknown" });
-    }
-
-    // WebRTC. A LAN address is not the leak — everyone behind NAT has one, and
-    // it identifies nobody. The leak is a *public* candidate that disagrees
-    // with the address this site sees, i.e. the path around a VPN or proxy.
-    try {
-      const { leak, lanIps } = await DnsCheck.checkWebRtcLeak(client);
-      checks.push({
-        id: "webrtc",
-        status: leak ? "fail" : "pass",
-        detailKey: leak ? "dns.webrtcLeak" : "dns.webrtcPass",
-        detailArg: leak ?? undefined,
-      });
-      if (lanIps.length > 0) {
-        checks.push({ id: "lan", status: "info", detailKey: "dns.lanExposed", detailArg: lanIps.join(", ") });
-      }
-    } catch {
-      checks.push({ id: "webrtc", status: "info", detailKey: "dns.webrtcUnknown" });
-    }
-
+    checks.push(malwareCheck, ...webrtcChecks);
     return checks;
   },
 
@@ -577,6 +599,7 @@ export function planDnsSuggestions(
 // The station run's results, kept so locale switches can re-render translated
 // UI without re-running the network checks.
 let report: DnsReport = emptyReport();
+let activeRunId = 0;
 
 function renderReport(r: DnsReport): void {
   if (r.ip) renderIpInfo(r.ip, r.ipv4);
@@ -587,6 +610,7 @@ function renderReport(r: DnsReport): void {
   }
   if (r.security) renderSecurity(r.security);
   if (r.tells) renderTells(r.tells);
+  if (r.clientHeaders) renderClientHeaders(r.clientHeaders);
   if (r.resolvers && r.security) {
     showSuggestions(r.security, r.resolvers, r.probe);
   }
@@ -618,24 +642,37 @@ export async function runDnsChecks(): Promise<void> {
 }
 
 async function runStation(): Promise<void> {
+  const runId = ++activeRunId;
   hideVerdict("dns-verdict");
   resetStation();
   report = emptyReport();
 
   // Run recursion probe in background to catch the visitor's real recursion path
   const probePromise = DnsCheck.probeRecursionPath(() => {
+    if (runId !== activeRunId) return;
     setProbeAvailable();
     revealObservedPath();
     renderObservedPath();
   });
   probePromise.then((probe) => {
+    if (runId !== activeRunId) return;
     // Record null too — "this deployment has no probe" is the state that hides
     // the block, so leaving it as undefined would spin forever.
     report.probe = probe;
     if (report.resolvers) renderResolvers(report.resolvers, report.probe);
   });
 
-  const ipData: IpData = await DnsCheck.detectIp();
+  const [ipData, clientHeaders] = await Promise.all([
+    DnsCheck.detectIp(),
+    DnsCheck.detectClientHeaders(),
+  ]);
+  if (runId !== activeRunId) return;
+
+  if (clientHeaders) {
+    report.clientHeaders = clientHeaders;
+    renderClientHeaders(clientHeaders);
+  }
+
   const family = !ipData.error && ipData.ip ? ipFamily(ipData.ip) : null;
   report.ipv4 = family === 4 ? ipData.ip! : null;
   // Only query api6.ipify.org if /api/ip came in over IPv4; an IPv6 connection
@@ -644,6 +681,7 @@ async function runStation(): Promise<void> {
     ? DnsCheck.detectIpv6()
     : Promise.resolve(family === 6 ? ipData.ip! : null);
   ipv6Promise.then((v6) => {
+    if (runId !== activeRunId) return;
     report.ipv6 = v6;
     renderIpv6(v6);
   });
@@ -658,10 +696,13 @@ async function runStation(): Promise<void> {
 
   // Before the resolver probes start: their traffic would pad the browser's
   // round trip and fake a proxy.
-  report.tells = DnsCheck.buildTells(ipData, ipData.error ? null : await DnsCheck.warmRtt());
+  const browserRtt = ipData.error ? null : await DnsCheck.warmRtt();
+  if (runId !== activeRunId) return;
+  report.tells = DnsCheck.buildTells(ipData, browserRtt);
   renderTells(report.tells);
 
   const resolvers: ResolverResult[] = await DnsCheck.detectResolver();
+  if (runId !== activeRunId) return;
   report.resolvers = resolvers;
   renderResolvers(resolvers, report.probe);
   renderEcs(resolvers);
@@ -674,13 +715,13 @@ async function runStation(): Promise<void> {
   // visitor's own path, so they wait for the probe and the v6 address rather
   // than guessing without them.
   const [probe, ipv6] = await Promise.all([probePromise, ipv6Promise]);
+  if (runId !== activeRunId) return;
   const observed = probe && !probe.unreachable ? probe.resolvers : null;
   if (probe && observed?.length) {
-    const run = report;
     void DnsCheck.locateResolvers(probe).then((located) => {
+      if (runId !== activeRunId) return;
       const tell = resolverCountryTell(located, ipData.country);
-      // A rerun replaces `report`; a late answer from the old run must not land on it.
-      if (tell && report === run && report.tells) {
+      if (tell && report.tells) {
         report.tells = [...report.tells, tell];
         renderTells(report.tells);
       }
@@ -690,11 +731,13 @@ async function runStation(): Promise<void> {
     ipv4: report.ipv4 ?? null,
     ipv6,
   });
+  if (runId !== activeRunId) return;
   report.security = securityChecks;
   renderSecurity(securityChecks);
   lockPathHops(securityChecks, probe);
 
   showSuggestions(securityChecks, resolvers, probe);
+  saveDnsSnapshot(report);
 }
 
 // Only what this page can actually see gets a reading. Everything else is

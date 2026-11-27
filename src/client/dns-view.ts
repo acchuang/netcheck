@@ -1,7 +1,7 @@
 import { t } from "./i18n.ts";
 import { html, raw, setHtml } from "./html.ts";
 import { setBadge, createCheckItem, suggestionCardHtml, renderVerdict, verdictLevel, issueHeadline } from "./ui-utils.ts";
-import { ipFields, resolverRows, ecsView, ecsSummary, securityRows, tellRows, type IpData, type ProbeResult, type ResolverResult, type SecurityCheck } from "./dns-report.ts";
+import { ipFields, resolverRows, ecsView, ecsSummary, securityRows, tellRows, clientHeaderRows, type IpData, type ProbeResult, type ResolverResult, type SecurityCheck } from "./dns-report.ts";
 import { encryptedDnsOperator, ipFamily } from "../shared/ip-classify.ts";
 import type { DnsPlan } from "./dns-check.ts";
 import type { Tell } from "../shared/tells.ts";
@@ -50,6 +50,8 @@ export function renderIpInfo(ipData: IpData, ipv4?: string | null): void {
   document.getElementById("ip-colo")!.textContent = f.colo;
   document.getElementById("ip-http")!.textContent = f.http;
   document.getElementById("ip-tls")!.textContent = f.tls;
+  const cipherEl = document.getElementById("ip-tls-cipher");
+  if (cipherEl) cipherEl.textContent = f.tlsCipher;
   setBadge("ip-status", "done", t("dns.detected"));
 }
 
@@ -223,6 +225,16 @@ export function renderTells(tells: Tell[]): void {
   // Only a warn is a tell; info and unknown are notes, not findings.
   const found = tells.filter((x) => x.status === "warn").length;
   setBadge("dns-tells-status", found ? "" : "done", found ? t("tell.found", found) : t("tell.none"));
+}
+
+export function renderClientHeaders(headers: Record<string, string>): void {
+  const container = document.getElementById("dns-client-headers-results");
+  if (!container) return;
+  container.innerHTML = "";
+  const rows = clientHeaderRows(headers);
+  rows.forEach((r) => container.appendChild(createCheckItem(r.status, r.label, r.value)));
+  const gpcOn = rows.some((r) => r.label === "Sec-GPC" && r.status === "pass");
+  setBadge("dns-client-headers-status", gpcOn ? "done" : "", gpcOn ? "GPC" : t("dns.detected"));
 }
 
 export function renderDnsSuggestions({ issues, dohUnverified, suggestions, topFix }: DnsPlan): void {

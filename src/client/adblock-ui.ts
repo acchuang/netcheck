@@ -1,9 +1,9 @@
-import { AdBlockTest, IMPORTANCE_WEIGHT, type CategoryResult, type Importance } from "./adblock-test.ts";
+import { AdBlockTest, IMPORTANCE_WEIGHT, parseCustomProbeUrl, type CategoryResult, type Importance } from "./adblock-test.ts";
 import { detectBlocker, type BlockerFingerprint } from "./blocker-fingerprint.ts";
 import { t } from "./i18n.ts";
 import { ARROW_SVG } from "./ui-utils.ts";
 import { html, raw, setHtml, type Safe } from "./html.ts";
-import { probeFingerprint, summarizeFingerprint, type FingerprintSignal } from "./fingerprint.ts";
+import { probeFingerprint, probeAudioFingerprint, summarizeFingerprint, type FingerprintSignal } from "./fingerprint.ts";
 import { saveAdblockSnapshot, levelFor } from "./adblock-history.ts";
 
 // Ad block sits idle until its tab is opened — see startAdBlock. Scanning rows
@@ -75,6 +75,7 @@ export function startAdBlock(): void {
 // Local-only and instant — no network, so it runs with the tab rather than
 // behind the "these tests contact real ad hosts" gate.
 let fingerprintSignals: FingerprintSignal[] | null = null;
+let audioProbePending = false;
 let lastBlocker: BlockerFingerprint | null = null;
 
 export function getLastBlockerFingerprint(): BlockerFingerprint | null {
@@ -88,7 +89,20 @@ export function getLastFingerprintSignals(): FingerprintSignal[] | null {
 function renderFingerprint(): void {
   const list = document.getElementById("fingerprint-signals");
   if (!list) return;
-  if (!fingerprintSignals) fingerprintSignals = probeFingerprint();
+  if (!fingerprintSignals) {
+    fingerprintSignals = probeFingerprint();
+    if (!audioProbePending) {
+      audioProbePending = true;
+      void probeAudioFingerprint().then((audioSig) => {
+        audioProbePending = false;
+        if (!fingerprintSignals) return;
+        const idx = fingerprintSignals.findIndex((s) => s.id === "audio");
+        if (idx >= 0) fingerprintSignals[idx] = audioSig;
+        else fingerprintSignals = [...fingerprintSignals, audioSig];
+        renderFingerprint();
+      });
+    }
+  }
 
   const summary = summarizeFingerprint(fingerprintSignals);
   const badge = document.getElementById("fingerprint-level")!;
@@ -144,7 +158,7 @@ async function runAdBlockTests(): Promise<void> {
       split: AdBlockTest.getSplitScore(),
     });
     renderBlockerFingerprint();
-    fingerprintSignals = probeFingerprint();
+    fingerprintSignals = null;
     renderFingerprint();
     saveAdblockSnapshot();
   } finally {
@@ -259,12 +273,18 @@ let lastCustomTests: Awaited<ReturnType<typeof AdBlockTest.testCustomUrl>> | nul
 async function runCustomUrlTest(): Promise<void> {
   const input = document.getElementById("adblock-custom-url") as HTMLInputElement | null;
   if (!input || !input.value.trim()) return;
-  const url = input.value.trim();
+  const rawUrl = input.value.trim();
   const card = document.getElementById("adblock-custom-card")!;
   const results = document.getElementById("adblock-custom-results")!;
   card.hidden = false;
+  const parsed = parseCustomProbeUrl(rawUrl);
+  if (!parsed) {
+    lastCustomTests = null;
+    setHtml(results, html`<p class="error-message">${t("adblock.customUrlInvalid")}</p>`);
+    return;
+  }
   setHtml(results, html`<p class="info-muted">${t("adblock.testing", 2)}</p>`);
-  lastCustomTests = await AdBlockTest.testCustomUrl(url);
+  lastCustomTests = await AdBlockTest.testCustomUrl(parsed);
   renderCustomUrlResults(lastCustomTests);
 }
 

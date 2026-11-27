@@ -33,6 +33,24 @@ export interface HeadersEvaluation {
   checks: HeaderCheckResult[];
 }
 
+export interface CookieAuditItem {
+  name: string;
+  secure: boolean;
+  httpOnly: boolean;
+  sameSite: string | null;
+  status: "pass" | "warn";
+}
+
+export const HEADER_FIX_SNIPPETS: Record<string, string> = {
+  "strict-transport-security": "Strict-Transport-Security: max-age=31536000; includeSubDomains",
+  "content-security-policy": "Content-Security-Policy: default-src 'self'; object-src 'none'; frame-ancestors 'none'",
+  "x-content-type-options": "X-Content-Type-Options: nosniff",
+  "x-frame-options": "X-Frame-Options: DENY",
+  "referrer-policy": "Referrer-Policy: strict-origin-when-cross-origin",
+  "permissions-policy": "Permissions-Policy: camera=(), microphone=(), geolocation=()",
+  "cross-origin-opener-policy": "Cross-Origin-Opener-Policy: same-origin",
+};
+
 export const SECURITY_HEADERS: readonly HeaderSpec[] = [
   {
     key: "strict-transport-security",
@@ -145,6 +163,9 @@ function gradeHsts(value: string | null): { status: HeaderStatus; reasonKey?: st
   if (maxAge < SIX_MONTHS_SECONDS) {
     return { status: "warn", reasonKey: "headers.weak.hstsShort", reasonArg: String(maxAge) };
   }
+  if (!/\bincludeSubDomains\b/i.test(value)) {
+    return { status: "pass", reasonKey: "headers.note.hstsNoSubdomains" };
+  }
   return { status: "pass" };
 }
 
@@ -206,8 +227,12 @@ function gradeReferrer(value: string | null): { status: HeaderStatus; reasonKey?
   if (recognized.length === 0) {
     return { status: "warn", reasonKey: "headers.weak.referrerInvalid" };
   }
-  if (recognized[recognized.length - 1] === "unsafe-url") {
+  const last = recognized[recognized.length - 1];
+  if (last === "unsafe-url") {
     return { status: "warn", reasonKey: "headers.weak.referrerUnsafe" };
+  }
+  if (last === "no-referrer-when-downgrade") {
+    return { status: "warn", reasonKey: "headers.weak.referrerDowngrade" };
   }
   return { status: "pass" };
 }
@@ -295,4 +320,28 @@ export function evaluateHeaders(rawHeaders: Record<string, string>): HeadersEval
     score: { present, passed, weak, missing, total },
     checks,
   };
+}
+
+export function evaluateCookies(setCookies: readonly string[]): CookieAuditItem[] {
+  const items: CookieAuditItem[] = [];
+  for (const raw of setCookies) {
+    const parts = raw.split(";").map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 0) continue;
+    const eq = parts[0].indexOf("=");
+    const name = (eq > 0 ? parts[0].slice(0, eq) : parts[0]).trim();
+    if (!name) continue;
+    const attrs = parts.slice(1);
+    const secure = attrs.some((a) => a.toLowerCase() === "secure");
+    const httpOnly = attrs.some((a) => a.toLowerCase() === "httponly");
+    const ssAttr = attrs.find((a) => a.toLowerCase().startsWith("samesite="));
+    const sameSite = ssAttr ? ssAttr.slice(ssAttr.indexOf("=") + 1).trim() : null;
+    items.push({
+      name,
+      secure,
+      httpOnly,
+      sameSite,
+      status: secure && httpOnly && Boolean(sameSite) ? "pass" : "warn",
+    });
+  }
+  return items;
 }

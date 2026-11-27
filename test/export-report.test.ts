@@ -26,6 +26,10 @@ function resetState(): void {
     userLon: null,
     loadedLatency: null,
     bufferbloatIncrease: null,
+    downloadLoadedLatency: null,
+    uploadLoadedLatency: null,
+    downloadBufferbloat: null,
+    uploadBufferbloat: null,
   });
   AdBlockTest.results = [];
 }
@@ -42,9 +46,11 @@ test("export DNS section comes from the report, not the DOM", () => {
         colo: "TPE",
         httpProtocol: "http/2",
         tlsVersion: "TLSv1.3",
+        tlsCipher: "TLS_AES_256_GCM_SHA384",
       },
       ipv4: "203.0.113.9",
       ipv6: "2001:db8::9",
+      clientHeaders: { "sec-gpc": "1", "user-agent": "TestBrowser/1.0" },
       probe: { resolvers: [{ ip: "172.68.24.7", ecs: "203.0.113.0/24", count: 1 }] },
       resolvers: [
         resolver("Fast", "1.1.1.1", { reachable: true, latency: 12, validatesDnssec: true, forwardsEcs: false }),
@@ -60,6 +66,8 @@ test("export DNS section comes from the report, not the DOM", () => {
     assert.equal(dns.ipv6, "2001:db8::9");
     assert.equal(dns.http, "http/2");
     assert.equal(dns.tls, "TLSv1.3");
+    assert.equal(dns.tlsCipher, "TLS_AES_256_GCM_SHA384");
+    assert.ok(dns.clientHeaders.some((h) => h.label === "Sec-GPC" && h.status === "pass"));
     assert.equal(dns.location, "Taipei, TW");
     assert.equal(dns.asn, "ExampleNet (AS64500)");
     assert.deepEqual(dns.observedResolvers, [
@@ -79,6 +87,8 @@ test("export DNS section comes from the report, not the DOM", () => {
     assert.match(md, /`2001:db8::9`/);
     assert.match(md, /http\/2/);
     assert.match(md, /TLSv1\.3/);
+    assert.match(md, /TLS_AES_256_GCM_SHA384/);
+    assert.match(md, /### Request Headers Sent/);
     assert.match(md, /172\.68\.24\.7/);
     assert.match(md, /Fast 1\.1\.1\.1 DNSSEC/);
     assert.match(md, /### Proxy Tells/);
@@ -101,6 +111,8 @@ test("export includes Speed server/bufferbloat/failedProbes, inconclusive Ad Blo
       failedProbes: 10,
       loadedLatency: 38,
       bufferbloatIncrease: 27,
+      downloadBufferbloat: 11,
+      uploadBufferbloat: 27,
     });
 
     AdBlockTest.results = [
@@ -149,6 +161,7 @@ test("export includes Speed server/bufferbloat/failedProbes, inconclusive Ad Blo
     assert.match(md, /420\.5 Mbps/);
     assert.match(md, /10%/);
     assert.match(md, /\+27 ms \(A/);
+    assert.match(md, /↓ \+11 ms, ↑ \+27 ms/);
     assert.doesNotMatch(md, /null\/100/);
     assert.match(md, /Not enough probes answered \(2 timed out\)/);
     assert.match(md, /1\/1 blocked/);
@@ -177,6 +190,7 @@ test("export localizes headings and labels into zh-TW without em-dashes", () => 
         colo: "TPE",
         httpProtocol: "http/2",
         tlsVersion: "TLSv1.3",
+        tlsCipher: "TLS_AES_256_GCM_SHA384",
       },
       ipv4: "203.0.113.9",
       ipv6: null,

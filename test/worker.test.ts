@@ -359,28 +359,23 @@ test("an unreachable probe nameserver is reported, not passed off as an empty re
   }
 });
 
-// The control query pays for connection setup, and a number over 100 ms is
-// graded "slow" client-side. The Worker reports the warm repeat instead.
-test("check-resolvers reports warm latency, not the cold first request", async () => {
+// Worker edge-to-resolver latency is discarded client-side, so check-resolvers
+// skips the extra warm round-trip and stays well under the 50-subrequest cap.
+test("check-resolvers skips unused warm-latency query and returns null latency", async () => {
   const realFetch = globalThis.fetch;
-  // Idle connections per host: a request takes one if free, else pays setup.
-  // Concurrent requests therefore each open their own, as workerd does.
-  const idle = new Map<string, number>();
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const host = new URL(String(input)).host;
-    const free = idle.get(host) ?? 0;
-    if (free > 0) idle.set(host, free - 1);
-    await new Promise((r) => setTimeout(r, free > 0 ? 5 : 150));
-    idle.set(host, (idle.get(host) ?? 0) + 1);
+  let upstreamCalls = 0;
+  globalThis.fetch = (async () => {
+    upstreamCalls++;
     return new Response(new Uint8Array([0, 0, 0x81, 0x80, 0, 0, 0, 0, 0, 0, 0, 0]));
   }) as typeof fetch;
   try {
     const res = await worker.fetch(new Request("https://netcheck.internal/api/dns/check-resolvers", {
       headers: { "cf-connecting-ip": "203.0.113.50" },
     }));
-    const rows = (await res.json()) as { reachable: boolean; latency: number }[];
+    const rows = (await res.json()) as { reachable: boolean; latency: number | null }[];
     assert.ok(rows.length > 0 && rows.every((r) => r.reachable));
-    for (const r of rows) assert.ok(r.latency < 100, `cold request leaked into latency: ${r.latency}ms`);
+    assert.equal(upstreamCalls, rows.length * 4);
+    for (const r of rows) assert.equal(r.latency, null);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -634,6 +629,124 @@ test("/api/dns type=ALL batches A..SOA in one request and rejects bogus record t
     const data = (await res.json()) as { records: Record<string, { Status: number }> };
     assert.deepEqual(Object.keys(data.records), ["A", "AAAA", "MX", "NS", "TXT", "CNAME", "SOA"]);
     assert.equal(data.records.A.Status, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("decodeMessage formats CAA, DS, TLSA, and HTTPS/SVCB records", () => {
+  // CAA: flags=0, tag="issue", value="letsencrypt.org"
+  const caaRdata = [0, 5, ...Buffer.from("issue"), ...Buffer.from("letsencrypt.org")];
+  const qname = encodeName("example.com");
+  const buildSingle = (type: number, rdata: number[]) => {
+    const header = [0, 0, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0];
+    const question = [...qname, type >> 8, type & 0xff, 0, 1];
+    const answer = [0xc0, 0x0c, type >> 8, type & 0xff, 0, 1, 0, 0, 0, 60, rdata.length >> 8, rdata.length & 0xff, ...rdata];
+    return decodeMessage(Uint8Array.from([...header, ...question, ...answer]));
+  };
+
+  assert.equal(buildSingle(257, caaRdata).Answer[0].data, '0 issue "letsencrypt.org"');
+
+  // DS: key-tag=1234 (0x04d2), alg=13, digestType=2, digest=0xabcd
+  assert.equal(buildSingle(43, [0x04, 0xd2, 13, 2, 0xab, 0xcd]).Answer[0].data, "1234 13 2 abcd");
+
+  // TLSA: usage=3, selector=1, matching=1, cert=0xdeadbeef
+  assert.equal(buildSingle(52, [3, 1, 1, 0xde, 0xad, 0xbe, 0xef]).Answer[0].data, "3 1 1 deadbeef");
+
+  // HTTPS: priority=1, target=".", alpn="h2", port=443
+  const svcbRdata = [
+    0, 1, // priority 1
+    0,    // root target "."
+    0, 1, 0, 3, 2, ...Buffer.from("h2"), // alpn=h2
+    0, 3, 0, 2, 0x01, 0xbb,              // port=443
+  ];
+  assert.equal(buildSingle(65, svcbRdata).Answer[0].data, "1 . alpn=h2 port=443");
+});
+
+test("/api/dns/compare accepts record type and returns latency and ttl, and /api/dns/health batches mail records", async () => {
+  const badType = await worker.fetch(new Request("https://netcheck.internal/api/dns/compare?domain=example.com&type=BOGUS", {
+    headers: { "cf-connecting-ip": "203.0.113.52" },
+  }));
+  assert.equal(badType.status, 400);
+
+  const realFetch = globalThis.fetch;
+  let calls = 0;
+  const qname = encodeName("example.com");
+  const aaaaReply = Uint8Array.from([
+    0, 0, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0,
+    ...qname, 0, 28, 0, 1,
+    0xc0, 0x0c, 0, 28, 0, 1, 0, 0, 0, 120, 0, 16,
+    0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1,
+  ]);
+  globalThis.fetch = (async () => {
+    calls++;
+    return new Response(aaaaReply);
+  }) as typeof fetch;
+
+  try {
+    const cmpRes = await worker.fetch(new Request("https://netcheck.internal/api/dns/compare?domain=example.com&type=AAAA", {
+      headers: { "cf-connecting-ip": "203.0.113.52" },
+    }));
+    assert.equal(cmpRes.status, 200);
+    const cmpData = (await cmpRes.json()) as { name: string; ok: boolean; ips: string[]; latency: number | null; ttl: number | null }[];
+    assert.equal(cmpData[0].ok, true);
+    assert.deepEqual(cmpData[0].ips, ["2001:db8::1"]);
+    assert.equal(cmpData[0].ttl, 120);
+    assert.equal(typeof cmpData[0].latency, "number");
+
+    calls = 0;
+    const healthRes = await worker.fetch(new Request("https://netcheck.internal/api/dns/health?domain=example.com&selector=s1", {
+      headers: { "cf-connecting-ip": "203.0.113.52" },
+    }));
+    assert.equal(healthRes.status, 200);
+    assert.equal(calls, 6);
+    const healthData = (await healthRes.json()) as { domain: string; selector: string; mtaSts: unknown; tlsRpt: unknown };
+    assert.equal(healthData.domain, "example.com");
+    assert.equal(healthData.selector, "s1");
+    assert.ok(healthData.mtaSts && healthData.tlsRpt);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("/api/headers/check returns redirectChain and audited cookies", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const u = String(input instanceof Request ? input.url : input);
+    if (u.includes("dns-query")) {
+      const qname = encodeName("example.com");
+      return new Response(Uint8Array.from([
+        0, 0, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0,
+        ...qname, 0, 1, 0, 1,
+        0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 93, 184, 216, 34,
+      ]));
+    }
+    if (u === "http://example.com/") {
+      return new Response(null, { status: 301, headers: { location: "https://example.com/" } });
+    }
+    return new Response("ok", {
+      status: 200,
+      headers: {
+        "strict-transport-security": "max-age=31536000; includeSubDomains",
+        "set-cookie": "sid=xyz; Secure; HttpOnly; SameSite=Strict",
+      },
+    });
+  }) as typeof fetch;
+
+  try {
+    const res = await worker.fetch(new Request("https://netcheck.internal/api/headers/check?url=" + encodeURIComponent("http://example.com/"), {
+      headers: { "cf-connecting-ip": "203.0.113.53" },
+    }));
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as {
+      url: string;
+      redirectChain: { url: string; status: number }[];
+      cookies: { name: string; status: string }[];
+    };
+    assert.equal(data.url, "https://example.com/");
+    assert.deepEqual(data.redirectChain, [{ url: "http://example.com/", status: 301 }]);
+    assert.equal(data.cookies[0].name, "sid");
+    assert.equal(data.cookies[0].status, "pass");
   } finally {
     globalThis.fetch = realFetch;
   }

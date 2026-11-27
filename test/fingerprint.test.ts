@@ -6,7 +6,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   classifyTimerPrecision, classifyConcurrency, classifyDeviceMemory,
-  classifyRenderer, classifyTimezone, classifyCanvas, summarizeFingerprint,
+  classifyRenderer, classifyTimezone, classifyCanvas, classifyLetterboxing,
+  classifyGpc, classifyWebGpu, classifyAudio, summarizeFingerprint,
 } from "../src/client/fingerprint.ts";
 
 test("a microsecond clock is exposure, a rounded one is protection", () => {
@@ -65,4 +66,21 @@ test("one exposed signal is enough to lose the clean verdict", () => {
     { id: "a", state: "protected" }, { id: "b", state: "exposed" }, { id: "c", state: "unknown" },
   ]);
   assert.deepEqual(mixed, { protected: 1, exposed: 1, unknown: 1, level: "partial" });
+});
+
+test("letterboxing, GPC, WebGPU, and audio classifiers distinguish protection from exposure", () => {
+  assert.equal(classifyLetterboxing(1000, 800, 1920, 1080).state, "protected");
+  assert.equal(classifyLetterboxing(1920, 1080, 1920, 1080).state, "protected");
+  assert.equal(classifyLetterboxing(1440, 823, 1920, 1080).state, "exposed");
+  assert.equal(classifyLetterboxing(0, 0, 1920, 1080).state, "unknown");
+
+  assert.equal(classifyGpc(true).state, "protected");
+  assert.equal(classifyGpc(undefined).state, "exposed");
+
+  assert.equal(classifyWebGpu(false).state, "protected");
+  assert.equal(classifyWebGpu(true).state, "exposed");
+
+  assert.equal(classifyAudio("1.2345", "1.2345").state, "exposed");
+  assert.equal(classifyAudio("1.2345", "1.2346").state, "protected");
+  assert.equal(classifyAudio(null, null).state, "unknown");
 });

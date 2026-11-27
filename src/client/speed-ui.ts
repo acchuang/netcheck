@@ -157,7 +157,58 @@ export function initSpeedTest(): void {
     renderYou();
   });
 
-  onThemeChange(() => drawSpeedGraph());
+  onThemeChange(() => {
+    cachedGraphTokens = null;
+    drawSpeedGraph();
+  });
+
+  const graphCanvas = document.getElementById("speed-graph") as HTMLCanvasElement | null;
+  if (graphCanvas && typeof ResizeObserver !== "undefined") {
+    new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (width > 0 && height > 0) {
+        graphCssWidth = width;
+        graphCssHeight = height;
+        drawSpeedGraph();
+      }
+    }).observe(graphCanvas);
+  }
+}
+
+interface GraphTokens {
+  gridColor: string;
+  labelColor: string;
+  fontMono: string;
+  downloadColor: string;
+  uploadColor: string;
+}
+
+let cachedGraphTokens: GraphTokens | null = null;
+let graphCssWidth = 0;
+let graphCssHeight = 0;
+let graphRafId: number | null = null;
+
+function getGraphTokens(): GraphTokens {
+  if (cachedGraphTokens) return cachedGraphTokens;
+  const style = getComputedStyle(document.documentElement);
+  cachedGraphTokens = {
+    gridColor: style.getPropertyValue("--border-subtle").trim(),
+    labelColor: style.getPropertyValue("--text-tertiary").trim(),
+    fontMono: style.getPropertyValue("--font-mono").trim(),
+    downloadColor: style.getPropertyValue("--accent").trim(),
+    uploadColor: style.getPropertyValue("--text-primary").trim(),
+  };
+  return cachedGraphTokens;
+}
+
+function scheduleSpeedGraph(): void {
+  if (graphRafId !== null) return;
+  graphRafId = requestAnimationFrame(() => {
+    graphRafId = null;
+    drawSpeedGraph();
+  });
 }
 
 function drawSpeedGraph(): void {
@@ -165,13 +216,23 @@ function drawSpeedGraph(): void {
   if (!canvas) return;
   const ctx = canvas.getContext("2d")!;
   const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.getBoundingClientRect();
-  canvas.width = rect.width * dpr;
-  canvas.height = rect.height * dpr;
-  ctx.scale(dpr, dpr);
+  if (graphCssWidth <= 0 || graphCssHeight <= 0) {
+    const rect = canvas.getBoundingClientRect();
+    graphCssWidth = rect.width;
+    graphCssHeight = rect.height;
+  }
+  const w = graphCssWidth;
+  const h = graphCssHeight;
+  if (w <= 0 || h <= 0) return;
 
-  const w = rect.width;
-  const h = rect.height;
+  const targetW = Math.round(w * dpr);
+  const targetH = Math.round(h * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+  }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
   const pad = { top: 10, right: 16, bottom: 24, left: 48 };
   const plotW = w - pad.left - pad.right;
   const plotH = h - pad.top - pad.bottom;
@@ -182,16 +243,13 @@ function drawSpeedGraph(): void {
   if (allVals.length === 0) return;
   const maxVal = Math.max(...allVals, 1) * 1.15;
 
-  // Read the wall's tokens so the contrast theme repaints the graph too.
-  const cssVar = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-  const gridColor = cssVar("--border-subtle");
-  const labelColor = cssVar("--text-tertiary");
+  const { gridColor, labelColor, fontMono, downloadColor, uploadColor } = getGraphTokens();
 
   // Grid lines
   ctx.strokeStyle = gridColor;
   ctx.lineWidth = 1;
   const gridLines = 4;
-  ctx.font = `11px ${cssVar("--font-mono")}`;
+  ctx.font = `11px ${fontMono}`;
   ctx.fillStyle = labelColor;
   ctx.textAlign = "right";
   for (let i = 0; i <= gridLines; i++) {
@@ -224,8 +282,8 @@ function drawSpeedGraph(): void {
     ctx.stroke(line);
   }
 
-  drawLine(speedGraphData.download, cssVar("--accent"));
-  drawLine(speedGraphData.upload, cssVar("--text-primary"));
+  drawLine(speedGraphData.download, downloadColor);
+  drawLine(speedGraphData.upload, uploadColor);
 
   ctx.fillStyle = labelColor;
   ctx.textAlign = "center";
@@ -309,7 +367,7 @@ async function runSpeedTest(): Promise<void> {
           animateNumber(el, prevValues.download, data.download, 250, (v) => v.toFixed(1));
           prevValues.download = data.download;
           speedGraphData.download.push({ time: (performance.now() - startTime) / 1000, value: data.download });
-          drawSpeedGraph();
+          scheduleSpeedGraph();
         }
         if (phase === "upload" && data.upload !== null) {
           const el = document.getElementById("speed-upload")!;
@@ -317,15 +375,15 @@ async function runSpeedTest(): Promise<void> {
           animateNumber(el, prevValues.upload, data.upload, 250, (v) => v.toFixed(1));
           prevValues.upload = data.upload;
           speedGraphData.upload.push({ time: (performance.now() - startTime) / 1000, value: data.upload });
-          drawSpeedGraph();
+          scheduleSpeedGraph();
         }
 
         const canvas = document.getElementById("speed-graph");
         if (canvas) {
-          const dlStr = data.download !== null ? `${data.download.toFixed(1)} Mbps down` : "";
-          const ulStr = data.upload !== null ? `${data.upload.toFixed(1)} Mbps up` : "";
-          const latStr = data.latency !== null ? `${data.latency} ms ping` : "";
-          canvas.setAttribute("aria-label", `Real-time speed graph: ${[dlStr, ulStr, latStr].filter(Boolean).join(", ")}`);
+          const dlStr = data.download !== null ? t("speed.graphAriaDown", data.download.toFixed(1)) : "";
+          const ulStr = data.upload !== null ? t("speed.graphAriaUp", data.upload.toFixed(1)) : "";
+          const latStr = data.latency !== null ? t("speed.graphAriaPing", data.latency) : "";
+          canvas.setAttribute("aria-label", t("speed.graphAria", [dlStr, ulStr, latStr].filter(Boolean).join(", ")));
         }
       }
     }, serverId);
@@ -338,7 +396,7 @@ async function runSpeedTest(): Promise<void> {
       document.getElementById("speed-phase")!.textContent = t("speed.cancelled");
       return;
     }
-    // server refused init (e.g. fast.com discovery failed, expired target)
+    // server refused init or timed out
     document.getElementById("speed-phase")!.textContent = t("speed.serverUnreachable");
     document.getElementById("speed-server-value")!.textContent = serverLabel(serverId);
     return;
@@ -347,8 +405,12 @@ async function runSpeedTest(): Promise<void> {
   if (cancelBtn) cancelBtn.classList.add("hidden");
   setActiveGauge(""); // clear active state
   renderSpeedResults(results);
-  // colo lookup failed this run (transient, or a non-locatable server like fast.com) — don't leave the label on "detecting..."
+  // colo lookup failed this run (transient or non-locatable server) — don't leave the label on "detecting..."
   if (!results.colo) document.getElementById("speed-server-value")!.textContent = serverLabel(serverId);
+  if (graphRafId !== null) {
+    cancelAnimationFrame(graphRafId);
+    graphRafId = null;
+  }
   drawSpeedGraph();
   saveSpeedSnapshot();
   btn.disabled = false;
@@ -374,8 +436,12 @@ function renderSpeedResults(results: SpeedTestResults): void {
   bbEl.textContent = results.bufferbloatIncrease === null ? "---" : bbGrade.grade;
   bbEl.style.color = gradeColors[bbGrade.grade] || "";
   bbEl.classList.toggle("placeholder", results.bufferbloatIncrease === null);
+  const dirParts: string[] = [];
+  if (results.downloadBufferbloat != null) dirParts.push(`↓+${results.downloadBufferbloat}ms`);
+  if (results.uploadBufferbloat != null) dirParts.push(`↑+${results.uploadBufferbloat}ms`);
+  const dirText = dirParts.length > 0 ? ` (${dirParts.join(" · ")})` : "";
   document.getElementById("speed-bufferbloat-unit")!.textContent =
-    results.bufferbloatIncrease !== null ? `+${results.bufferbloatIncrease}ms · ${t(bbGrade.labelKey)}` : t("speed.grade");
+    results.bufferbloatIncrease !== null ? `+${results.bufferbloatIncrease}ms · ${t(bbGrade.labelKey)}${dirText}` : t("speed.grade");
   const bbBar = document.getElementById("speed-bufferbloat-bar") as HTMLElement;
   bbBar.style.width = results.bufferbloatIncrease !== null ? "100%" : "0%";
   bbBar.style.background = gradeColors[bbGrade.grade] || "";

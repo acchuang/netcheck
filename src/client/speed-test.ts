@@ -18,6 +18,10 @@ export interface SpeedTestResults {
   userLon: number | null;
   loadedLatency: number | null;
   bufferbloatIncrease: number | null;
+  downloadLoadedLatency?: number | null;
+  uploadLoadedLatency?: number | null;
+  downloadBufferbloat?: number | null;
+  uploadBufferbloat?: number | null;
 }
 
 export interface SpeedGrade {
@@ -54,7 +58,7 @@ interface SpeedServer {
   // they need a separate metadata request instead
   fetchMeta?: () => Promise<ServerMeta>;
   // ponytail: cf-speed uses text/plain Blob to avoid CORS preflight (OPTIONS 400s)
-  makeUploadBody: (size: number) => BodyInit;
+  makeUploadBody: (size: number) => XMLHttpRequestBodyInit;
 }
 
 async function resolveMeta(server: SpeedServer, res: Response): Promise<ServerMeta> {
@@ -245,6 +249,66 @@ async function downloadOnce(
   }
 }
 
+/** Uploads one payload, reporting live byte deltas when XHR upload progress is available. */
+export async function uploadOnce(
+  server: SpeedServer,
+  size: number,
+  signal: AbortSignal,
+  onBytes: (n: number) => void
+): Promise<void> {
+  if (typeof XMLHttpRequest !== "undefined") {
+    await new Promise<void>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      let sent = 0;
+      const onAbort = () => xhr.abort();
+
+      if (signal.aborted) {
+        reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+
+      xhr.open("POST", server.upUrl(), true);
+      xhr.upload.onprogress = (ev) => {
+        if (!ev.lengthComputable && ev.loaded <= sent) return;
+        const delta = ev.loaded - sent;
+        if (delta > 0) {
+          sent = ev.loaded;
+          onBytes(delta);
+        }
+      };
+      xhr.onload = () => {
+        signal.removeEventListener("abort", onAbort);
+        if (xhr.status >= 200 && xhr.status < 300) {
+          if (size > sent) onBytes(size - sent);
+          resolve();
+        } else {
+          reject(new Error(`upload ${xhr.status}`));
+        }
+      };
+      xhr.onerror = () => {
+        signal.removeEventListener("abort", onAbort);
+        reject(new Error("upload network error"));
+      };
+      xhr.onabort = () => {
+        signal.removeEventListener("abort", onAbort);
+        reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      };
+      xhr.send(server.makeUploadBody(size));
+    });
+    return;
+  }
+
+  const res = await fetch(server.upUrl(), {
+    method: "POST",
+    body: server.makeUploadBody(size),
+    cache: "no-store",
+    signal,
+  });
+  if (!res.ok) throw new Error(`upload ${res.status}`);
+  onBytes(size);
+}
+
 /**
  * Mean absolute difference between consecutive samples, in the order they
  * arrived. Order is the whole point: summing |Δ| over a *sorted* array
@@ -318,6 +382,10 @@ export const SpeedTest = {
     failedProbes: null,
     loadedLatency: null,
     bufferbloatIncrease: null,
+    downloadLoadedLatency: null,
+    uploadLoadedLatency: null,
+    downloadBufferbloat: null,
+    uploadBufferbloat: null,
     serverId: null,
     colo: null,
     userLat: null,
@@ -340,6 +408,8 @@ export const SpeedTest = {
       download: null, upload: null, latency: null, jitter: null, failedProbes: null,
       serverId, colo: null, userLat: null, userLon: null,
       loadedLatency: null, bufferbloatIncrease: null,
+      downloadLoadedLatency: null, uploadLoadedLatency: null,
+      downloadBufferbloat: null, uploadBufferbloat: null,
     };
     if (serverId === "custom" && !hasCustomServerUrl()) {
       throw new Error("No custom server URL set");
@@ -464,7 +534,7 @@ export const SpeedTest = {
 
     // Upload
     cb("upload", 0, this.results);
-    const ulSizes = [100000, 500000, 1000000, 2000000, 5000000];
+    const ulSizes = [100000, 500000, 1000000, 2000000, 5000000, 10000000];
     const ulStart = performance.now();
     let ulTotalBytes = 0;
     const stopUploadPing = startLoadedPinger(server, uploadPings, signal);
@@ -482,21 +552,24 @@ export const SpeedTest = {
       const streams = streamsFor(size);
       if (streams > 1 && ulMeasureStart === null) ulMeasureStart = performance.now();
 
+      let stepInFlightBytes = 0;
+      const addUploadBytes = (n: number): void => {
+        stepInFlightBytes += n;
+        const totalNow = ulTotalBytes + stepInFlightBytes;
+        const measuredNow = ulMeasuredBytes + (ulMeasureStart !== null ? stepInFlightBytes : 0);
+        const speed = mbps(
+          ulMeasureStart !== null ? measuredNow : totalNow,
+          (performance.now() - (ulMeasureStart ?? ulStart)) / 1000
+        );
+        if (speed !== null) this.results.upload = speed;
+        cb("upload", Math.round(((i + 0.5) / ulSizes.length) * 100), this.results);
+      };
+
       try {
         const stepSignal = combineSignal(12000, signal);
-        await allStreams(Array.from({ length: streams }, async () => {
-          const res = await fetch(server.upUrl(), {
-            method: "POST",
-            // A fresh body per stream: one BodyInit cannot be sent twice.
-            body: server.makeUploadBody(size),
-            cache: "no-store",
-            signal: stepSignal,
-          });
-          // fetch resolves for 4xx too. A refused upload returns in milliseconds
-          // without carrying the body, so counting it reports a rejection as
-          // the fastest upload of the run.
-          if (!res.ok) throw new Error(`upload ${res.status}`);
-        }));
+        await allStreams(Array.from({ length: streams }, () =>
+          uploadOnce(server, size, stepSignal, addUploadBytes)
+        ));
         ulTotalBytes += size * streams;
         if (ulMeasureStart !== null) ulMeasuredBytes += size * streams;
         const measuring = ulMeasureStart !== null;
@@ -513,7 +586,11 @@ export const SpeedTest = {
           throw new DOMException("Aborted", "AbortError");
         }
         // Unlike the download, a failed upload step contributes nothing: the
-        // bytes may never have left, so they are not counted at all.
+        // bytes may never have left, so restore the last confirmed speed.
+        const confirmedSpeed = ulTotalBytes > 0
+          ? mbps(ulMeasureStart !== null && ulMeasuredBytes > 0 ? ulMeasuredBytes : ulTotalBytes, (performance.now() - (ulMeasureStart ?? ulStart)) / 1000)
+          : null;
+        this.results.upload = confirmedSpeed;
         break;
       }
     }
@@ -522,9 +599,17 @@ export const SpeedTest = {
     if (ulTotalBytes === 0) this.results.upload = null;
     cb("upload", 100, this.results);
 
-    this.results.loadedLatency = worseLoadedLatency(median(downloadPings), median(uploadPings));
-    if (this.results.loadedLatency !== null && this.results.latency !== null) {
-      this.results.bufferbloatIncrease = Math.max(0, Math.round(this.results.loadedLatency - this.results.latency));
+    const dlLoaded = median(downloadPings);
+    const ulLoaded = median(uploadPings);
+    this.results.downloadLoadedLatency = dlLoaded;
+    this.results.uploadLoadedLatency = ulLoaded;
+    this.results.loadedLatency = worseLoadedLatency(dlLoaded, ulLoaded);
+    if (this.results.latency !== null) {
+      this.results.downloadBufferbloat = dlLoaded !== null ? Math.max(0, Math.round(dlLoaded - this.results.latency)) : null;
+      this.results.uploadBufferbloat = ulLoaded !== null ? Math.max(0, Math.round(ulLoaded - this.results.latency)) : null;
+      if (this.results.loadedLatency !== null) {
+        this.results.bufferbloatIncrease = Math.max(0, Math.round(this.results.loadedLatency - this.results.latency));
+      }
     }
 
     this.abortController = null;

@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AdBlockTest, IMPORTANCE_WEIGHT, type CategoryResult, type Importance, type Score } from "../src/client/adblock-test.ts";
+import { AdBlockTest, IMPORTANCE_WEIGHT, parseCustomProbeUrl, type CategoryResult, type Importance, type Score } from "../src/client/adblock-test.ts";
 import { detectBlocker } from "../src/client/blocker-fingerprint.ts";
 import type { SplitScore } from "../src/shared/adblock-score.ts";
 
@@ -236,4 +236,15 @@ test("detectBlocker falls back to low-confidence network/tracker blocker for par
     confidence: "low",
     sourceKey: "adblock.fp.src.network",
   });
+});
+
+test("parseCustomProbeUrl normalizes valid http(s) URLs and rejects unsafe/invalid inputs", () => {
+  assert.equal(parseCustomProbeUrl("example.com"), "https://example.com/");
+  assert.equal(parseCustomProbeUrl("  https://ads.example.com/script.js  "), "https://ads.example.com/script.js");
+  assert.equal(parseCustomProbeUrl("http://example.com:8080/px.png"), "http://example.com:8080/px.png");
+  assert.equal(parseCustomProbeUrl(""), null);
+  assert.equal(parseCustomProbeUrl("   "), null);
+  assert.equal(parseCustomProbeUrl("ftp://example.com/file"), null);
+  assert.equal(parseCustomProbeUrl("javascript:alert(1)"), null);
+  assert.equal(parseCustomProbeUrl("http://"), null);
 });

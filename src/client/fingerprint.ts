@@ -72,6 +72,50 @@ export function classifyCanvas(first: string | null, second: string | null): Fin
   return { id: "canvas", state: first === second ? "exposed" : "protected" };
 }
 
+/**
+ * Window letterboxing (Firefox resistFingerprinting / Tor Browser) rounds
+ * viewport dimensions to 200x100 steps or shields the native screen size.
+ */
+export function classifyLetterboxing(
+  innerW: number,
+  innerH: number,
+  screenW: number,
+  screenH: number
+): FingerprintSignal {
+  if (
+    !Number.isFinite(innerW) || !Number.isFinite(innerH) ||
+    !Number.isFinite(screenW) || !Number.isFinite(screenH) ||
+    innerW <= 0 || innerH <= 0 || screenW <= 0 || screenH <= 0
+  ) {
+    return { id: "screen", state: "unknown" };
+  }
+  const spoofed = innerW === screenW && innerH === screenH;
+  const letterboxed = innerW % 200 === 0 && innerH % 100 === 0 && (screenW !== innerW || screenH !== innerH);
+  return {
+    id: "screen",
+    state: spoofed || letterboxed ? "protected" : "exposed",
+    detail: `${screenW}×${screenH}`,
+  };
+}
+
+/** Global Privacy Control opt-out flag (`navigator.globalPrivacyControl`). */
+export function classifyGpc(gpc: boolean | undefined): FingerprintSignal {
+  return gpc === true
+    ? { id: "gpc", state: "protected", detail: "1" }
+    : { id: "gpc", state: "exposed" };
+}
+
+/** WebGPU adapter exposure (`navigator.gpu`). */
+export function classifyWebGpu(hasGpu: boolean): FingerprintSignal {
+  return { id: "webgpu", state: hasGpu ? "exposed" : "protected" };
+}
+
+/** Two identical OfflineAudioContext renders; differing digests mean noise was injected. */
+export function classifyAudio(first: string | null, second: string | null): FingerprintSignal {
+  if (!first || !second) return { id: "audio", state: "unknown" };
+  return { id: "audio", state: first === second ? "exposed" : "protected" };
+}
+
 export interface FingerprintSummary {
   protected: number;
   exposed: number;
@@ -139,7 +183,7 @@ function webglRenderer(): string | null {
 
 /** Runs every probe. Synchronous work only — no network, nothing leaves the page. */
 export function probeFingerprint(): FingerprintSignal[] {
-  const nav = navigator as Navigator & { deviceMemory?: number };
+  const nav = navigator as Navigator & { deviceMemory?: number; globalPrivacyControl?: boolean; gpu?: unknown };
   let zone: string | null = null;
   try {
     zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? null;
@@ -153,5 +197,46 @@ export function probeFingerprint(): FingerprintSignal[] {
     classifyConcurrency(nav.hardwareConcurrency),
     classifyDeviceMemory(nav.deviceMemory),
     classifyTimezone(zone),
+    classifyLetterboxing(
+      typeof window !== "undefined" ? window.innerWidth : 0,
+      typeof window !== "undefined" ? window.innerHeight : 0,
+      typeof screen !== "undefined" ? screen.width : 0,
+      typeof screen !== "undefined" ? screen.height : 0
+    ),
+    classifyGpc(nav.globalPrivacyControl),
+    classifyWebGpu(Boolean(nav.gpu)),
   ];
+}
+
+async function renderAudioOnce(): Promise<string | null> {
+  try {
+    const Ctor = (globalThis as unknown as { OfflineAudioContext?: typeof OfflineAudioContext }).OfflineAudioContext;
+    if (!Ctor) return null;
+    const ctx = new Ctor(1, 5000, 44100);
+    const osc = ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(10000, 0);
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.setValueAtTime(-50, 0);
+    comp.knee.setValueAtTime(40, 0);
+    comp.ratio.setValueAtTime(12, 0);
+    comp.attack.setValueAtTime(0, 0);
+    comp.release.setValueAtTime(0.25, 0);
+    osc.connect(comp);
+    comp.connect(ctx.destination);
+    osc.start(0);
+    const buffer = await ctx.startRendering();
+    const samples = buffer.getChannelData(0);
+    let sum = 0;
+    for (let i = 4500; i < samples.length; i++) sum += Math.abs(samples[i]);
+    return sum.toFixed(12);
+  } catch {
+    return null;
+  }
+}
+
+/** Asynchronous local OfflineAudioContext noise check — no network calls. */
+export async function probeAudioFingerprint(): Promise<FingerprintSignal> {
+  const [a, b] = await Promise.all([renderAudioOnce(), renderAudioOnce()]);
+  return classifyAudio(a, b);
 }

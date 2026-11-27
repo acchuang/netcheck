@@ -1,7 +1,12 @@
 import { t, onLocaleChange } from "./i18n.ts";
 import { renderVerdict, hideVerdict } from "./ui-utils.ts";
 import { html, setHtml } from "./html.ts";
-import type { HeaderCheckResult, HeadersScore } from "../shared/headers-grade.ts";
+import { HEADER_FIX_SNIPPETS, type CookieAuditItem, type HeaderCheckResult, type HeadersScore } from "../shared/headers-grade.ts";
+
+export interface RedirectHop {
+  url: string;
+  status: number;
+}
 
 export interface HeadersResponse {
   url: string;
@@ -9,6 +14,8 @@ export interface HeadersResponse {
   grade: string;
   score: HeadersScore;
   checks: HeaderCheckResult[];
+  redirectChain?: RedirectHop[];
+  cookies?: CookieAuditItem[];
   server: string | null;
   poweredBy: string | null;
   error?: string;
@@ -28,6 +35,18 @@ function resetHeadersReadout(): void {
     badge.hidden = true;
     badge.textContent = "";
     delete badge.dataset.state;
+  }
+  const copyBtn = document.getElementById("headers-copy-summary-btn") as HTMLButtonElement | null;
+  if (copyBtn) copyBtn.hidden = true;
+  const redirectEl = document.getElementById("headers-redirect-chain");
+  if (redirectEl) {
+    redirectEl.hidden = true;
+    redirectEl.innerHTML = "";
+  }
+  const cookiesEl = document.getElementById("headers-cookies");
+  if (cookiesEl) {
+    cookiesEl.hidden = true;
+    cookiesEl.innerHTML = "";
   }
   const gradeReadout = document.getElementById("headers-grade-readout");
   if (gradeReadout) gradeReadout.dataset.state = "standby";
@@ -65,6 +84,42 @@ export function initHeadersCheck(): void {
       input.value = el.dataset.headersExample!;
       runHeadersCheck();
     });
+  });
+
+  const list = document.getElementById("headers-check-results");
+  list?.addEventListener("click", async (e) => {
+    const copyFixBtn = (e.target as Element).closest<HTMLButtonElement>("[data-copy-fix]");
+    if (!copyFixBtn) return;
+    const snippet = copyFixBtn.dataset.copyFix;
+    if (!snippet) return;
+    try {
+      await navigator.clipboard?.writeText(snippet);
+      copyFixBtn.textContent = t("dns.copied");
+      copyFixBtn.classList.add("btn-copied");
+      setTimeout(() => {
+        copyFixBtn.textContent = t("headers.copyFix");
+        copyFixBtn.classList.remove("btn-copied");
+      }, 1500);
+    } catch { /* ignore */ }
+  });
+
+  const summaryBtn = document.getElementById("headers-copy-summary-btn") as HTMLButtonElement | null;
+  summaryBtn?.addEventListener("click", async () => {
+    if (!lastHeadersData) return;
+    const h = lastHeadersData;
+    const lines = [
+      `Security Headers: ${h.url} — Grade ${h.grade} (${h.score.passed}/${h.score.total}, HTTP ${h.statusCode})`,
+      ...h.checks.map((c) => `- ${c.name}: ${c.value ?? (c.status === "pass" ? "via CSP" : "missing")}`),
+    ];
+    try {
+      await navigator.clipboard?.writeText(lines.join("\n"));
+      summaryBtn.textContent = t("dns.copied");
+      summaryBtn.classList.add("btn-copied");
+      setTimeout(() => {
+        summaryBtn.textContent = t("tools.copySummary");
+        summaryBtn.classList.remove("btn-copied");
+      }, 1500);
+    } catch { /* ignore */ }
   });
 
   onLocaleChange(() => {
@@ -126,6 +181,9 @@ function renderHeadersResults(data: HeadersResponse): void {
   const { passed, weak, missing, total } = data.score;
   const level = missing === 0 && weak === 0 ? "pass" : data.grade === "A" || data.grade === "B" ? "warn" : "fail";
 
+  const copyBtn = document.getElementById("headers-copy-summary-btn") as HTMLButtonElement | null;
+  if (copyBtn) copyBtn.hidden = false;
+
   const badge = document.getElementById("headers-status")!;
   badge.hidden = false;
   badge.dataset.state = missing > 0 ? "fail" : weak > 0 ? "warn" : "pass";
@@ -160,6 +218,19 @@ function renderHeadersResults(data: HeadersResponse): void {
     data.url
   );
 
+  const redirectEl = document.getElementById("headers-redirect-chain");
+  if (redirectEl) {
+    const chain = data.redirectChain ?? [];
+    if (chain.length > 0) {
+      redirectEl.hidden = false;
+      const hops = [...chain.map((h) => `${h.url} (${h.status})`), `${data.url} (${data.statusCode})`].join(" → ");
+      setHtml(redirectEl, html`<span class="readout-label">${t("headers.redirectChain")}</span><span class="mono">${hops}</span>`);
+    } else {
+      redirectEl.hidden = true;
+      redirectEl.innerHTML = "";
+    }
+  }
+
   setHtml(document.getElementById("headers-check-results")!, html`${data.checks.map((check) => {
     const descKey = `headers.desc.${check.key}`;
     const translated = t(descKey);
@@ -170,6 +241,9 @@ function renderHeadersResults(data: HeadersResponse): void {
     const reasonText = check.reasonKey
       ? (check.reasonArg !== undefined ? t(check.reasonKey, check.reasonArg) : t(check.reasonKey))
       : null;
+    const fixSnippet = check.graded && (check.status === "fail" || check.status === "warn")
+      ? HEADER_FIX_SNIPPETS[check.key]
+      : undefined;
     const value = check.present
       ? html`<span class="header-value" data-tooltip="${check.value}">${check.value}</span>`
       : html`<span class="test-result">${t(
@@ -183,8 +257,34 @@ function renderHeadersResults(data: HeadersResponse): void {
         <span class="header-name">${check.name}</span>
         <span class="header-desc">${desc}</span>
         ${reasonText ? html`<span class="header-note">${reasonText}</span>` : ""}
+        ${fixSnippet ? html`<span class="header-fix"><code class="mono">${fixSnippet}</code> <button type="button" class="btn btn-ghost btn-sm" data-copy-fix="${fixSnippet}">${t("headers.copyFix")}</button></span>` : ""}
       </span>
       ${value}
     </li>`;
   })}`);
+
+  const cookiesEl = document.getElementById("headers-cookies");
+  if (cookiesEl) {
+    const cookies = data.cookies ?? [];
+    if (cookies.length > 0) {
+      cookiesEl.hidden = false;
+      setHtml(cookiesEl, html`
+        <h3 class="readout-label">${t("headers.cookiesTitle")}</h3>
+        <ul class="conditions">${cookies.map((c) => {
+          const flags = [
+            c.secure ? "Secure" : t("headers.cookieNoSecure"),
+            c.httpOnly ? "HttpOnly" : t("headers.cookieNoHttpOnly"),
+            c.sameSite ? `SameSite=${c.sameSite}` : t("headers.cookieNoSameSite"),
+          ].join(" · ");
+          return html`<li class="condition" data-state="${c.status}">
+            <span class="condition-label mono">${c.name}</span>
+            <span class="condition-value">${flags}</span>
+          </li>`;
+        })}</ul>
+      `);
+    } else {
+      cookiesEl.hidden = true;
+      cookiesEl.innerHTML = "";
+    }
+  }
 }

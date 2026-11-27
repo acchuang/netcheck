@@ -88,10 +88,11 @@ export interface DnsReport {
   probe: ProbeResult | null | undefined;
   security: SecurityCheck[] | null;
   tells: Tell[] | null;
+  clientHeaders: Record<string, string> | null;
 }
 
 export function emptyReport(): DnsReport {
-  return { ip: null, ipv4: undefined, ipv6: undefined, resolvers: null, probe: undefined, security: null, tells: null };
+  return { ip: null, ipv4: undefined, ipv6: undefined, resolvers: null, probe: undefined, security: null, tells: null, clientHeaders: null };
 }
 
 // --- Rows ---
@@ -122,6 +123,7 @@ export function ipFields(ip: IpData | null, ipv4?: string | null) {
     colo: pop ? `${pop[0]} (${ip!.colo})` : ip?.colo || DASH,
     http: ip?.httpProtocol || DASH,
     tls: ip?.tlsVersion || DASH,
+    tlsCipher: ip?.tlsCipher || DASH,
   };
 }
 
@@ -231,4 +233,50 @@ export function tellRows(tells: Tell[]): DnsRow[] {
     value: t(`tell.layer.${x.layer}`),
     sublabel: t(`tell.${x.id}.${x.status}`, x.network ?? "", x.browser ?? ""),
   }));
+}
+
+export function clientHeaderRows(headers: Record<string, string>): DnsRow[] {
+  const lower: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) lower[k.toLowerCase()] = v;
+
+  const gpc = lower["sec-gpc"];
+  const dnt = lower["dnt"];
+  const ua = lower["user-agent"];
+  const chUa = lower["sec-ch-ua"];
+  const chPlat = lower["sec-ch-ua-platform"];
+  const acceptLang = lower["accept-language"];
+  const acceptEnc = lower["accept-encoding"];
+
+  const rows: DnsRow[] = [
+    {
+      status: gpc === "1" ? "pass" : "info",
+      label: "Sec-GPC",
+      value: gpc === "1" ? t("dns.ch.enabled") : t("dns.ch.notSent"),
+    },
+    {
+      status: "info",
+      label: "DNT",
+      value: dnt ? dnt : t("dns.ch.notSent"),
+    },
+    {
+      status: "info",
+      label: "User-Agent",
+      value: ua || DASH,
+    },
+  ];
+
+  if (chUa || chPlat) {
+    rows.push({
+      status: "info",
+      label: "Client Hints",
+      value: [chPlat, chUa].filter(Boolean).join(" · "),
+    });
+  }
+
+  rows.push(
+    { status: "info", label: "Accept-Language", value: acceptLang || DASH },
+    { status: "info", label: "Accept-Encoding", value: acceptEnc || DASH }
+  );
+
+  return rows;
 }

@@ -11,6 +11,8 @@ interface Snapshot {
   jitter: number | null;
   bufferbloatIncrease?: number | null;
   bufferbloatGrade?: string | null;
+  dlBb?: number | null;
+  ulBb?: number | null;
   server?: string | null;
   colo: string | null;
 }
@@ -41,6 +43,8 @@ export function saveSpeedSnapshot(): void {
     jitter: r.jitter,
     bufferbloatIncrease: r.bufferbloatIncrease,
     bufferbloatGrade,
+    dlBb: r.downloadBufferbloat ?? null,
+    ulBb: r.uploadBufferbloat ?? null,
     server: r.serverId ? String(r.serverId).slice(0, 24) : null,
     colo: r.colo ? String(r.colo).slice(0, 32) : null,
   });
@@ -97,8 +101,9 @@ function renderSnapshotHistory(): void {
       const bbDelta = isLatest && prev && s.bufferbloatIncrease != null && prev.bufferbloatIncrease != null
         ? fmtDelta(s.bufferbloatIncrease, prev.bufferbloatIncrease, "ms", true)
         : "";
+      const bbDir = s.dlBb != null && s.ulBb != null ? ` (↓+${s.dlBb}/↑+${s.ulBb})` : "";
       const bbText = s.bufferbloatIncrease != null && s.bufferbloatGrade
-        ? html`${t("speed.bbShort")} ${s.bufferbloatGrade} (+${s.bufferbloatIncrease}ms) ${bbDelta}`
+        ? html`${t("speed.bbShort")} ${s.bufferbloatGrade} (+${s.bufferbloatIncrease}ms${bbDir}) ${bbDelta}`
         : "—";
       const dest = [s.server, s.colo].filter(Boolean).join(" · ") || "—";
 

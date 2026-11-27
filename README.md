@@ -16,33 +16,34 @@ Browser-based network diagnostics toolkit — DNS path and security, speed and b
 
 ### DNS Check
 - Leads with a one-line Verdict, then the 4-hop path strip: **You → ISP → Resolver → Edge**
-- Dual-stack IPv4/IPv6 detection (skipping `api6.ipify.org` when already connected over IPv6) with geolocation, ISP/ASN, HTTP/TLS versions, and Cloudflare PoP
+- Dual-stack IPv4/IPv6 detection (skipping `api6.ipify.org` when already connected over IPv6) with geolocation, ISP/ASN, HTTP/TLS versions & cipher suite, Cloudflare PoP, and incoming request header inspection (`Sec-GPC`, `DNT`, `User-Agent`, Client Hints)
 - Reachability and latency testing across 8 public resolvers (Cloudflare, Google, Quad9, OpenDNS, AdGuard DNS, Cloudflare Families, NextDNS, Mullvad) over RFC 8484 DoH wire format (`cache: "no-store"`): CORS-enabled resolvers report cold first-query and warm median latency from your browser; others are checked from the Worker without misleading edge latency
 - Security checks: live paired-HTTPS DNSSEC validation test on your own resolver (`sigok.ippacket.stream` / `sigfail.ippacket.stream`), worst-hop encrypted-DNS verdict, family-matched WebRTC IP leak detection, malware/tracker filtering, and ECS subnet leak detection (raising a Verdict issue whose Top Fix skips ECS-forwarding resolvers)
 - **Proxy Tells**: browser vs. edge round-trip time, browser languages vs. IP country, browser vs. IP timezone offset, and RDAP resolver country lookup (skipped for recognized public encrypted-DNS operators)
 - **ECS breakdown**: lists which public resolvers forward a client subnet (informational) separately from whether a hop on your real path forwarded your subnet
+- Local DNS snapshots (`localStorage`) with resolver, latency, and security-check diff tracking
 
 ### Speed Test
-- Measures download, upload, idle latency, jitter, and bufferbloat against our Cloudflare Worker (`edge`), `speed.cloudflare.com`, or a custom worker URL; server probing waits lazily until the Speed tab opens
+- Measures download, upload, idle latency, jitter, and directional bufferbloat against our Cloudflare Worker (`edge`), `speed.cloudflare.com`, or a custom worker URL; server probing waits lazily until the Speed tab opens
 - Idle latency drains a warm-up fetch before sampling so DNS, TCP, and TLS setup do not inflate latency
-- Bufferbloat / loaded-latency grading tracks the worse direction under load (capped at 3s so stalled probes count) and drives a co-verdict with Throughput (`>=200ms` fail, `>=60ms` warn, recommending SQM)
-- Progressive multi-stream transfers: warm-up steps under 5 MB are excluded from timing, measured steps run 4 connections wide, and A+ to F grades cover both throughput and bufferbloat
+- Bufferbloat / loaded-latency grading tracks both download and upload directions independently (capped at 3s so stalled probes count) and drives a co-verdict with Throughput using the worse direction (`>=200ms` fail, `>=60ms` warn, recommending SQM)
+- Progressive multi-stream transfers: warm-up steps under 5 MB are excluded from timing, measured steps run 4 connections wide (up to 25 MB download and 10 MB upload per stream with live XHR upload progress), and A+ to F grades cover both throughput and bufferbloat
 
 ### Ad Block Test
 - 25+ parallel probes across 6 weighted categories (`high` / `medium` / `low`), splitting Hosts/network request blocking from Cosmetic element hiding
 - Positive-evidence-only blocker classification (`No blocker detected`, `Brave Shields`, `DNS / hosts-level blocker`, `Browser extension`, or low-confidence `Network / tracker blocker`), plus custom URL script + image testing
 - Uncertain timeouts leave the denominator cleanly (reporting inconclusive rather than inflating a pass/fail score on offline or flaky links)
-- **Fingerprint surface** in its own collapsible panel outside the score: timer precision, canvas readback stability, unmasked WebGL renderer, CPU concurrency, device memory, and timezone
+- **Fingerprint surface** in its own collapsible panel outside the score: timer precision, canvas readback stability, audio readback stability, unmasked WebGL renderer, CPU concurrency, device memory, screen/viewport letterboxing, Global Privacy Control, WebGPU exposure, and timezone
 
 ### Tools (Security Headers & DNS Workstation)
-- **Security Headers**: Worker fetches the target URL (multi-hop SSRF guard blocking private/loopback/link-local/CGNAT/multicast IPs, standard web ports only, per-IP rate limiting) and grades 7 core headers (`HSTS`, `CSP`, `XCTO`, `XFO` with restrictive CSP `frame-ancestors` credit, `Referrer-Policy`, `Permissions-Policy`, `COOP`) `A`–`F`, alongside 3 ungraded informational headers (`COEP`, `CORP`, `X-XSS-Protection`)
-- **DNS Workstation**: Record Lookup (`A`, `AAAA`, `MX`, `NS`, `TXT`, `CNAME`, `SOA`, `SRV`, bare-IP auto-reversed `PTR`, and single-request batched `ALL`), multi-resolver comparison, and Domain Email Health (`MX` / `SPF` / `DMARC` / `DKIM`)
+- **Security Headers**: Worker fetches the target URL (multi-hop SSRF guard blocking private/loopback/link-local/CGNAT/multicast IPs, standard web ports only, per-IP rate limiting) and grades 7 core headers (`HSTS`, `CSP`, `XCTO`, `XFO` with restrictive CSP `frame-ancestors` credit, `Referrer-Policy`, `Permissions-Policy`, `COOP`) `A`–`F`, alongside 3 ungraded informational headers (`COEP`, `CORP`, `X-XSS-Protection`), redirect chain inspection, `Set-Cookie` flag auditing, and copyable fix snippets
+- **DNS Workstation**: Record Lookup (`A`, `AAAA`, `MX`, `NS`, `TXT`, `CNAME`, `SOA`, `SRV`, `CAA`, `HTTPS`, `DS`, `DNSKEY`, `TLSA`, bare-IP auto-reversed `PTR`, and single-request batched `ALL`), multi-resolver comparison across record types with per-resolver latency/TTL, and single-request Domain Email Health (`MX` / `SPF` lookup count & policy / `DMARC` / `DKIM` / `MTA-STS` / `TLS-RPT`)
 
 ### Also
-- Local snapshots (`localStorage`) for Speed (with bufferbloat & server) and Ad Block runs, with color-coded deltas
-- Streaming speed downloads via `ReadableStream`
-- Vite-hashed CSS (`src/client/styles.css`), stale-while-revalidate Service Worker (`netcheck-v6`), and Crisis Command Wall + High Contrast themes (`DESIGN.md`)
-- Bilingual UI (`en` / `zh-TW`) with keyboard-accessible controls and localized Markdown / printable PDF report export
+- Local snapshots (`localStorage`) for DNS, Speed (with directional bufferbloat & server), and Ad Block runs, with color-coded deltas
+- Streaming speed downloads via `ReadableStream` and live upload progress via `XMLHttpRequest`
+- Self-dogfooded A-grade security headers (`public/_headers`) with zero inline scripts, Vite-hashed CSS (`src/client/styles.css`), stale-while-revalidate Service Worker (`netcheck-v7`), and Crisis Command Wall + High Contrast themes (`DESIGN.md`)
+- Bilingual UI (`en` / `zh-TW`) with modular locale files, keyboard shortcuts (`1`–`4`, `r`, `?`, `Esc`), and localized Markdown / JSON / printable PDF report export
 - Per-IP rate limiting on Worker fan-out endpoints (Cloudflare Rate Limiting binding + local fallback) and byte-based throttling on speed endpoints
 
 ## Optional: recursion-path probing (self-hosted)

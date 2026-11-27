@@ -227,3 +227,30 @@ test("parseWhoami accepts valid IP and drops non-IP or malicious values", () => 
   } as any;
   assert.equal(parseWhoami(xssMsg).egressIp, null);
 });
+
+test("checkDnsSecurity runs DNSSEC, malware, and WebRTC checks concurrently and preserves order", async () => {
+  const delayMs = 60;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith(DNSSEC_OK_URL)) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      return new Response("", { status: 200 });
+    }
+    if (url.startsWith(DNSSEC_FAIL_URL)) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      throw new TypeError("DNSSEC SERVFAIL");
+    }
+    if (url.includes("malware.testcategory.com")) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      return new Response("", { status: 200 });
+    }
+    return new Response("", { status: 200 });
+  }) as typeof fetch;
+
+  const start = performance.now();
+  const checks = await DnsCheck.checkDnsSecurity([{ ip: "1.1.1.1" }], CLIENT);
+  const elapsed = performance.now() - start;
+
+  assert.deepEqual(idsIn(checks), ["dnssec", "doh", "malware", "webrtc"]);
+  assert.ok(elapsed < delayMs * 2.8, `expected concurrent execution, took ${elapsed.toFixed(1)}ms`);
+});
