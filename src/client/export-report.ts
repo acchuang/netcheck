@@ -32,7 +32,7 @@ type CheckStatus = RowStatus;
 const statusIcon = (s: CheckStatus): string =>
   s === "pass" ? "\u2705" : s === "fail" ? "\u274C" : s === "info" ? "\u2139\uFE0F" : "\u26A0\uFE0F";
 
-const safeCell = (s: string): string => s.replace(/\|/g, "\\|");
+const safeCell = (s: string): string => s.replace(/[\r\n]+/g, " ").replace(/\|/g, "\\|");
 
 const SERVER_LABEL_KEYS: Record<string, string> = {
   edge: "speed.server.edge",
@@ -447,24 +447,29 @@ export const ReportExporter = {
     const md = this.generateMarkdown(data);
 
     // Escape raw HTML first so data fields cannot inject arbitrary tags/attributes
+    const codeSpans: string[] = [];
     let html = escapeHtml(md)
       .replace(/^### (.+)$/gm, "<h3>$1</h3>")
       .replace(/^## (.+)$/gm, "<h2>$1</h2>")
       .replace(/^# (.+)$/gm, "<h1>$1</h1>")
       .replace(/^&gt; (.+)$/gm, '<p class="meta">$1</p>')
+      .replace(/`([^`]+)`/g, (_m, inner: string) => {
+        const idx = codeSpans.push(`<code>${inner}</code>`) - 1;
+        return `\u0000CODE${idx}\u0000`;
+      })
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
       .replace(/\*(.+?)\*/g, "<em>$1</em>")
-      .replace(/`(.+?)`/g, "<code>$1</code>")
       .replace(/^---$/gm, "<hr>")
       .replace(/^- (.+)$/gm, "<li>$1</li>")
-      .replace(/\[(.+?)\]\(((?:https?:\/\/|\/)[^")\s]+)\)/g, '<a href="$2">$1</a>');
+      .replace(/\[(.+?)\]\(((?:https?:\/\/|\/)[^")\s]+)\)/g, '<a href="$2">$1</a>')
+      .replace(/\u0000CODE(\d+)\u0000/g, (_m, idx: string) => codeSpans[Number(idx)]);
 
     // Convert tables
     html = html.replace(/((?:^\|.+\|$\n?)+)/gm, (tableBlock: string) => {
       const rows = tableBlock.trim().split("\n").filter((r) => !r.match(/^\|[\s-|]+\|$/));
       if (rows.length === 0) return "";
       const toRow = (row: string, tag: "th" | "td"): string =>
-        "<tr>" + row.split("|").filter((_: string, i: number, a: string[]) => i > 0 && i < a.length - 1).map((c: string) => `<${tag}>${c.trim()}</${tag}>`).join("") + "</tr>";
+        "<tr>" + row.split(/(?<!\\)\|/).filter((_: string, i: number, a: string[]) => i > 0 && i < a.length - 1).map((c: string) => `<${tag}>${c.trim().replace(/\\\|/g, "|")}</${tag}>`).join("") + "</tr>";
       const header = toRow(rows[0], "th");
       const body = rows.slice(1).map((r) => toRow(r, "td")).join("");
       return `<table><thead>${header}</thead><tbody>${body}</tbody></table>`;

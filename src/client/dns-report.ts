@@ -118,7 +118,7 @@ export function ipFields(ip: IpData | null, ipv4?: string | null) {
   return {
     ip: resolvedV4 || DASH,
     location: [ip?.city, ip?.region, ip?.country].filter(Boolean).join(", ") || DASH,
-    asn: ip?.asOrganization ? `${ip.asOrganization} (AS${ip.asn})` : DASH,
+    asn: ip?.asOrganization ? (ip.asn ? `${ip.asOrganization} (AS${ip.asn})` : ip.asOrganization) : DASH,
     timezone: ip?.timezone || DASH,
     colo: pop ? `${pop[0]} (${ip!.colo})` : ip?.colo || DASH,
     http: ip?.httpProtocol || DASH,

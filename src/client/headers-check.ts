@@ -22,6 +22,7 @@ export interface HeadersResponse {
 }
 
 let lastHeadersData: HeadersResponse | null = null;
+let headersRunId = 0;
 
 export function getLastHeadersResult(): HeadersResponse | null {
   return lastHeadersData;
@@ -132,6 +133,7 @@ async function runHeadersCheck(): Promise<void> {
   const url = input.value.trim();
   if (!url) return;
 
+  const runId = ++headersRunId;
   const btn = document.getElementById("headers-check-btn") as HTMLButtonElement;
   btn.disabled = true;
   btn.textContent = t("headers.scanning");
@@ -147,6 +149,7 @@ async function runHeadersCheck(): Promise<void> {
   try {
     const res = await fetch(`/api/headers/check?url=${encodeURIComponent(url)}`);
     const data = (await res.json().catch(() => null)) as HeadersResponse | null;
+    if (runId !== headersRunId) return;
     if (res.status === 429) {
       resetHeadersReadout();
       setHtml(list, html`<li class="error-message">${t("headers.error")}: ${t("dns.err.rateLimit")}</li>`);
@@ -163,12 +166,15 @@ async function runHeadersCheck(): Promise<void> {
       renderHeadersResults(data);
     }
   } catch {
+    if (runId !== headersRunId) return;
     resetHeadersReadout();
     setHtml(list, html`<li class="error-message">${t("headers.error")}</li>`);
+  } finally {
+    if (runId === headersRunId) {
+      btn.disabled = false;
+      btn.textContent = t("headers.scan");
+    }
   }
-
-  btn.disabled = false;
-  btn.textContent = t("headers.scan");
 }
 
 function renderHeadersResults(data: HeadersResponse): void {

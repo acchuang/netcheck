@@ -54,3 +54,21 @@ test("evaluateEmailHealth handles NXDOMAIN domain cleanly", () => {
   assert.equal(items[0].id, "nxdomain");
   assert.equal(items[0].status, "fail");
 });
+
+test("evaluateEmailHealth flags bare all / split SPF strings as permissive and invalid DMARC policy as warn", () => {
+  const items = evaluateEmailHealth({
+    domain: "example.com",
+    mx: ok([{ type: 15, data: "10 mx.example.com." }]),
+    txt: ok([{ type: 16, data: '"v=spf1 " "ip4:192.0.2.0/24 all"' }]),
+    dmarc: ok([{ type: 16, data: '"v=DMARC1; p=bogus"' }]),
+    mtaSts: ok([]),
+    tlsRpt: ok([]),
+    dkim: null,
+    selector: "",
+  });
+  const byId = Object.fromEntries(items.map((x) => [x.id, x]));
+  assert.equal(byId.spf.status, "warn");
+  assert.equal(byId.spf.valueKey, "dns.healthSpfPermissive");
+  assert.equal(byId.dmarc.status, "warn");
+  assert.equal(byId.dmarc.valueKey, "dns.healthDmarcWeak");
+});

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   SpeedTest, SERVERS, jitterOf, mbps, streamsFor, worseLoadedLatency, combineSignal, uploadOnce, getServer,
-  MEASURE_FROM_BYTES, MEASURED_STREAMS, type SpeedTestResults,
+  probeServers, MEASURE_FROM_BYTES, MEASURED_STREAMS, type SpeedTestResults,
 } from "../src/client/speed-test.ts";
 import { planSpeedSuggestions } from "../src/client/speed-ui.ts";
 
@@ -191,6 +191,61 @@ test("uploadOnce uses fetch fallback when XMLHttpRequest is absent and rejects n
 
     globalThis.fetch = (async () => new Response("rate limited", { status: 429 })) as typeof fetch;
     await assert.rejects(() => uploadOnce(getServer("edge"), 1024, AbortSignal.timeout(2000), () => {}), /upload 429/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("non-ok ping responses count as unreachable and failed probes", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.includes("/api/speedtest/ping")) return new Response("bad gateway", { status: 502 });
+    if (url.includes("/api/speedtest/down")) return new Response(new Uint8Array(64));
+    return Response.json({ bytes: 64 });
+  }) as typeof fetch;
+
+  try {
+    const [probe] = await probeServers(["edge"]);
+    assert.equal(probe.reachable, false);
+    assert.equal(probe.latency, null);
+
+    const res = await SpeedTest.run(undefined, "edge");
+    assert.equal(res.latency, null);
+    assert.equal(res.failedProbes, 100);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("failed upload step restores last confirmed upload speed instead of recomputing over a new clock", async () => {
+  const realFetch = globalThis.fetch;
+  let uploadCalls = 0;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.includes("/api/speedtest/ping")) {
+      return new Response("pong", { headers: { "x-colo": "MEL" } });
+    }
+    if (url.includes("/api/speedtest/down")) {
+      return new Response(new Uint8Array(64));
+    }
+    if (url.includes("/api/speedtest/up")) {
+      uploadCalls++;
+      // Succeed warm-up steps (100KB, 500KB, 1MB, 2MB), then fail at the first 4-stream measured step (5MB).
+      if (uploadCalls <= 4) {
+        await new Promise((r) => setTimeout(r, 25));
+        return Response.json({ bytes: 64 });
+      }
+      return new Response("error", { status: 500 });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const res = await SpeedTest.run(undefined, "edge");
+    // 100KB+500KB+1MB+2MB = 3.6MB over >=100ms -> <= ~300 Mbps.
+    // Dividing 3.6MB by the tiny ~1ms 5MB-step clock would have produced >20,000 Mbps.
+    assert.ok(res.upload !== null && res.upload < 1000, `expected realistic confirmed upload speed, got ${res.upload}`);
   } finally {
     globalThis.fetch = realFetch;
   }

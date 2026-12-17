@@ -92,21 +92,22 @@ export function evaluateEmailHealth(input: EmailHealthInput): EmailHealthItem[] 
   }
 
   // 2. SPF
-  const spfRecords = (txt.Answer || []).filter((a) => a.type === 16 && /^"?v=spf1\b/i.test(a.data));
+  const spfRecords = (txt.Answer || []).filter((a) => a.type === 16 && /^v=spf1(?:\s|$)/i.test(unquoteTxt(a.data)));
   if (spfRecords.length === 0) {
     items.push({ id: "spf", status: "fail", labelKey: "dns.healthSpf", valueKey: "dns.healthSpfNone" });
   } else if (spfRecords.length > 1) {
     items.push({ id: "spf", status: "warn", labelKey: "dns.healthSpf", valueKey: "dns.healthSpfMultiple" });
   } else {
     const spf = spfRecords[0].data;
-    const lookups = countSpfLookups(spf);
-    if (/\+all\b/i.test(spf)) {
+    const spfText = unquoteTxt(spf);
+    const lookups = countSpfLookups(spfText);
+    if (/(?:^|\s)\+?all(?:\s|$)/i.test(spfText)) {
       items.push({ id: "spf", status: "warn", labelKey: "dns.healthSpf", valueKey: "dns.healthSpfPermissive", sublabel: spf });
-    } else if (/\?all\b/i.test(spf)) {
+    } else if (/(?:^|\s)\?all(?:\s|$)/i.test(spfText)) {
       items.push({ id: "spf", status: "warn", labelKey: "dns.healthSpf", valueKey: "dns.healthSpfNeutral", sublabel: spf });
     } else if (lookups > 10) {
       items.push({ id: "spf", status: "warn", labelKey: "dns.healthSpf", valueKey: "dns.healthSpfTooManyLookups", valueArgs: [lookups], sublabel: spf });
-    } else if (/~all\b/i.test(spf)) {
+    } else if (/(?:^|\s)~all(?:\s|$)/i.test(spfText)) {
       items.push({ id: "spf", status: "pass", labelKey: "dns.healthSpf", valueKey: "dns.healthSpfSoftfail", valueArgs: [lookups], sublabel: spf });
     } else {
       items.push({ id: "spf", status: "pass", labelKey: "dns.healthSpf", valueKey: "dns.healthSpfOkLookups", valueArgs: [lookups], sublabel: spf });
@@ -124,7 +125,7 @@ export function evaluateEmailHealth(input: EmailHealthInput): EmailHealthItem[] 
     const pctMatch = /\bpct=(\d+)/i.exec(text);
     const pct = pctMatch ? Number(pctMatch[1]) : 100;
     const hasRua = /\brua=/i.test(text);
-    if (policy === "none") {
+    if (policy !== "quarantine" && policy !== "reject") {
       items.push({ id: "dmarc", status: "warn", labelKey: "dns.healthDmarc", valueKey: "dns.healthDmarcWeak", sublabel: raw });
     } else if (pct < 100) {
       items.push({ id: "dmarc", status: "warn", labelKey: "dns.healthDmarc", valueKey: "dns.healthDmarcPartial", valueArgs: [policy, pct], sublabel: raw });

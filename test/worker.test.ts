@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker, { handleSpeedDown } from "../src/worker/index.ts";
-import { encodeQuery, encodeName, toBase64Url, decodeMessage } from "../src/shared/dns-wire.ts";
+import { encodeQuery, encodeName, toBase64Url, decodeMessage, decodeQuestion } from "../src/shared/dns-wire.ts";
 import { labelForKey } from "../probe-server/handler.ts";
 
 test("speed download endpoint caps bytes, streams data, and handles missing param", async () => {
@@ -11,6 +11,11 @@ test("speed download endpoint caps bytes, streams data, and handles missing para
 
   const empty = handleSpeedDown(new URL("https://x/api/speedtest/down"));
   assert.equal(await empty.text(), "");
+
+  const nonNumeric = handleSpeedDown(new URL("https://x/api/speedtest/down?bytes=abc"));
+  assert.equal(nonNumeric.status, 200);
+  assert.equal(await nonNumeric.text(), "");
+  assert.equal(nonNumeric.headers.get("Content-Length"), null);
 
   // Verify stream delivers the exact byte count
   const streamRes = handleSpeedDown(new URL("https://x/api/speedtest/down?bytes=131072"));
@@ -750,4 +755,58 @@ test("/api/headers/check returns redirectChain and audited cookies", async () =>
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("dynamic API responses send Cache-Control: no-store and ping returns text/plain", async () => {
+  const ipRes = await worker.fetch(new Request("https://netcheck.internal/api/ip"));
+  assert.equal(ipRes.headers.get("Cache-Control"), "no-store");
+
+  const pingRes = await worker.fetch(new Request("https://netcheck.internal/api/speedtest/ping"));
+  assert.equal(pingRes.headers.get("Cache-Control"), "no-store");
+  assert.equal(pingRes.headers.get("Content-Type"), "text/plain");
+  assert.equal(await pingRes.text(), "pong");
+});
+
+test("/api/dns/health returns 502 when upstream DoH fails completely", async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new Error("upstream down");
+  }) as typeof fetch;
+  try {
+    const res = await worker.fetch(new Request("https://netcheck.internal/api/dns/health?domain=example.com", {
+      headers: { "cf-connecting-ip": "203.0.113.54" },
+    }));
+    assert.equal(res.status, 502);
+    const data = (await res.json()) as { error: string };
+    assert.equal(data.error, "DNS lookup failed");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("decodeQuestion and decodeMessage safely handle truncated OPT, oversized rdlength, and malformed TXT", () => {
+  const base = encodeQuery("a1b2c3d4e5f60718.p.oilygold.xyz", "A");
+  const head = base.subarray(0, base.length - 11);
+
+  // Truncated OPT ECS option claiming optLen=8 when only 4 bytes exist inside rdlength=8, plus invalid prefix > 32.
+  const badEcsOpt = [0, 8, 0, 8, 0, 1, 99, 0];
+  const opt = [0, 0, 41, 0x10, 0x00, 0, 0, 0, 0, 0, badEcsOpt.length, ...badEcsOpt];
+  const badQ = new Uint8Array(head.length + opt.length);
+  badQ.set(head, 0);
+  badQ.set(opt, head.length);
+  const parsedQ = decodeQuestion(badQ);
+  assert.ok(parsedQ);
+  assert.equal(parsedQ.ecs, null);
+
+  // Malformed response: TXT claiming string length 50 inside 4-byte rdlength, plus truncated second RR.
+  const qname = encodeName("example.com");
+  const malformedMsg = Uint8Array.from([
+    0, 0, 0x81, 0x80, 0, 1, 0, 2, 0, 0, 0, 0,
+    ...qname, 0, 16, 0, 1,
+    0xc0, 0x0c, 0, 16, 0, 1, 0, 0, 0, 60, 0, 4, 50, 65, 66, 67,
+    0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 20, 1, 2, // truncated rdlength=20
+  ]);
+  const decoded = decodeMessage(malformedMsg);
+  assert.equal(decoded.Answer.length, 1);
+  assert.equal(decoded.Answer[0].data, "");
 });

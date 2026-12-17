@@ -73,6 +73,10 @@ function applyStaticTranslations(): void {
   if (langBtn) {
     const label = langBtn.querySelector(".lang-label");
     if (label) label.textContent = current === "en" ? "中文" : "EN";
+    langBtn.setAttribute(
+      "aria-label",
+      current === "en" ? "Switch language to Traditional Chinese" : "切換語言為英文"
+    );
   }
 
   // Nav

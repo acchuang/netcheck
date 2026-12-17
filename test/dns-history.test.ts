@@ -88,3 +88,19 @@ test("diffDnsSnapshots detects resolver switches, latency delta, and security tr
   assert.equal(diff.fastestDeltaMs, 8);
   assert.deepEqual(diff.checkChanges, [{ id: "malware", from: "warn", to: "pass" }]);
 });
+
+test("diffDnsSnapshots detects ECS leak appearing and disappearing when doh is present", () => {
+  const clean = buildDnsSnapshot(sampleReport(), 1000)!;
+  const leaking = buildDnsSnapshot(sampleReport({
+    security: [
+      { id: "dnssec", status: "pass", detailKey: "x" },
+      { id: "doh", status: "pass", detailKey: "x" },
+      { id: "ecs", status: "warn", detailKey: "x" },
+      { id: "malware", status: "warn", detailKey: "x" },
+      { id: "webrtc", status: "pass", detailKey: "x" },
+    ],
+  }), 2000)!;
+
+  assert.deepEqual(diffDnsSnapshots(leaking, clean).checkChanges, [{ id: "ecs", from: "pass", to: "warn" }]);
+  assert.deepEqual(diffDnsSnapshots(clean, leaking).checkChanges, [{ id: "ecs", from: "warn", to: "pass" }]);
+});

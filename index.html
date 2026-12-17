@@ -24,14 +24,14 @@
   <a class="skip-link" href="#main" data-i18n="nav.skip">Skip to content</a>
   <nav class="nav">
     <div class="nav-inner">
-      <div class="nav-brand">
+      <a href="#dns" class="nav-brand" data-show="dns">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="10"/>
           <line x1="2" y1="12" x2="22" y2="12"/>
           <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
         </svg>
         <span class="nav-title">NetCheck</span>
-      </div>
+      </a>
       <div class="nav-links" role="tablist" aria-label="Sections">
         <a href="#dns" id="tab-dns" class="nav-link active" data-tab="dns" role="tab" aria-selected="true" aria-controls="dns">
           <svg class="nav-link-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
@@ -362,10 +362,12 @@
             <h2 class="card-title" id="speed-readings-title" data-i18n="speed.readings">Readings</h2>
           </div>
           <div class="speed-controls">
-            <button type="button" class="btn btn-primary btn-run" id="speed-start-btn">Run Speed Test</button>
-            <button type="button" class="btn btn-run hidden" id="speed-cancel-btn" data-i18n="speed.cancelBtn">Cancel Test</button>
+            <div class="speed-control-actions">
+              <button type="button" class="btn btn-primary btn-run" id="speed-start-btn">Run Speed Test</button>
+              <button type="button" class="btn btn-run hidden" id="speed-cancel-btn" data-i18n="speed.cancelBtn">Cancel Test</button>
+            </div>
             <p class="speed-grade-label" id="speed-grade-label" aria-live="polite">Waiting to start</p>
-            <p class="speed-phase" id="speed-phase">Click the button below to begin</p>
+            <p class="speed-phase" id="speed-phase">Measures download, upload, latency, jitter, and bufferbloat</p>
           </div>
           <div class="verdict" id="speed-verdict" role="status" aria-live="polite" hidden></div>
           <div class="readout" data-metric="download">

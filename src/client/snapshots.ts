@@ -111,7 +111,7 @@ function renderSnapshotHistory(): void {
         <span class="snap-time">${time}</span>
         <span class="snap-val">${SpeedTest.formatSpeed(s.download)} ${dlDelta}</span>
         <span class="snap-val">${SpeedTest.formatSpeed(s.upload)} ${ulDelta}</span>
-        <span class="snap-val">${s.latency ?? "—"}ms ${latDelta}</span>
+        <span class="snap-val">${s.latency !== null ? `${s.latency}ms` : "—"} ${latDelta}</span>
         <span class="snap-val">${bbText}</span>
         <span class="snap-val snap-colo">${dest}</span>
       </div>`;

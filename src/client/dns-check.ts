@@ -50,7 +50,7 @@ async function pollProbe(readKey: string): Promise<ProbeResult | null> {
 
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, PROBE_POLL_MS));
-    const res = await fetch(`/api/dns/probe-result?key=${readKey}`);
+    const res = await fetch(`/api/dns/probe-result?key=${readKey}`, { cache: "no-store" });
     const current = res.ok ? ((await res.json()) as ProbeResult) : null;
     // A 429 or a dead nameserver must not pass for a finished read: whatever we
     // already have is labelled partial, and nothing at all is "couldn't look".
@@ -746,7 +746,7 @@ function lockIpHops(ip: IpData): void {
   const none = () => t("station.noReading");
   lockHop("you", ip.ip ? "seen" : "standby", ip.ip ? () => ip.ip! : none);
   lockHop("isp", ip.asOrganization ? "seen" : "standby",
-    ip.asOrganization ? () => `${ip.asOrganization} · AS${ip.asn}` : none);
+    ip.asOrganization ? () => (ip.asn ? `${ip.asOrganization} · AS${ip.asn}` : ip.asOrganization!) : none);
   const pop = ip.colo ? CF_POPS[ip.colo] : null;
   lockHop("edge", ip.colo ? "seen" : "standby",
     ip.colo ? () => [pop ? `${pop[0]} (${ip.colo})` : ip.colo, ip.httpProtocol].filter(Boolean).join("\u00a0· ") : none);

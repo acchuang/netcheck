@@ -79,9 +79,10 @@ export function buildDnsSnapshot(report: DnsReport, ts = Date.now()): DnsSnapsho
 
 export function diffDnsSnapshots(cur: DnsSnapshot, prev: DnsSnapshot): DnsSnapshotDiff {
   const checkChanges: { id: string; from: SecurityStatus; to: SecurityStatus }[] = [];
+  const bothProbed = Boolean(prev.checks.doh && cur.checks.doh);
   for (const id of TRACKED_CHECKS) {
-    const from = prev.checks[id];
-    const to = cur.checks[id];
+    const from = prev.checks[id] ?? (id === "ecs" && bothProbed ? "pass" : undefined);
+    const to = cur.checks[id] ?? (id === "ecs" && bothProbed ? "pass" : undefined);
     if (from && to && from !== to) {
       checkChanges.push({ id, from, to });
     }
@@ -196,7 +197,9 @@ function renderDnsHistory(): void {
           : "pass";
       const issueLabel = s.issuesCount === 0
         ? t("dns.snap.clean")
-        : t("verdict.issues", s.issuesCount);
+        : s.issuesCount === 1
+          ? t("verdict.oneIssue")
+          : t("verdict.issues", s.issuesCount);
 
       return html`<div class="snap-row dns-snap-row${isLatest ? " latest" : ""}">
         <span class="snap-time">${time}</span>

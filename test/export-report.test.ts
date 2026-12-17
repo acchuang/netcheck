@@ -233,3 +233,28 @@ test("export localizes headings and labels into zh-TW without em-dashes", () => 
     resetState();
   }
 });
+
+test("generatePrintHtml preserves wildcards in code spans and escaped pipes inside table cells", () => {
+  try {
+    const data = ReportExporter.collectData();
+    const evalRes = evaluateHeaders({
+      "content-security-policy": "default-src * https://*.example.com",
+    });
+    data.headers = {
+      url: "https://example.com/",
+      statusCode: 200,
+      grade: evalRes.grade,
+      score: evalRes.score,
+      checks: evalRes.checks,
+      server: "edge|proxy",
+      poweredBy: null,
+    };
+
+    const printHtml = ReportExporter.generatePrintHtml(data);
+    assert.match(printHtml, /<code>default-src \* https:\/\/\*\.example\.com<\/code>/);
+    assert.doesNotMatch(printHtml, /<code>[^<]*<em>/);
+    assert.match(printHtml, /<td>edge\|proxy<\/td>/);
+  } finally {
+    resetState();
+  }
+});

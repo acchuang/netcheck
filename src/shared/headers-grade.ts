@@ -141,10 +141,20 @@ function parseCspDirectives(csp: string): Map<string, string[]> {
   return directives;
 }
 
+function parseCspPolicies(csp: string): Map<string, string[]>[] {
+  // Fetch joins multiple Content-Security-Policy response headers with `, `.
+  return csp
+    .split(",")
+    .map((policy) => parseCspDirectives(policy))
+    .filter((directives) => directives.size > 0);
+}
+
 function hasCspFrameAncestors(csp: string | null): boolean {
   if (!csp) return false;
-  const tokens = parseCspDirectives(csp).get("frame-ancestors");
-  return !!tokens && tokens.length > 0 && !tokens.includes("*");
+  return parseCspPolicies(csp).some((directives) => {
+    const tokens = directives.get("frame-ancestors");
+    return !!tokens && tokens.length > 0 && !tokens.includes("*");
+  });
 }
 
 function gradeHsts(value: string | null): { status: HeaderStatus; reasonKey?: string; reasonArg?: string } {
@@ -169,11 +179,9 @@ function gradeHsts(value: string | null): { status: HeaderStatus; reasonKey?: st
   return { status: "pass" };
 }
 
-function gradeCsp(value: string | null): { status: HeaderStatus; reasonKey?: string } {
-  if (!value) return { status: "fail" };
-  const directives = parseCspDirectives(value);
+function gradeCspPolicy(directives: Map<string, string[]>): { status: HeaderStatus; reasonKey?: string } | null {
   const tokens = directives.get("script-src") ?? directives.get("default-src");
-  if (!tokens) return { status: "pass" };
+  if (!tokens) return null;
 
   if (tokens.includes("'unsafe-eval'")) {
     return { status: "warn", reasonKey: "headers.weak.cspUnsafeEval" };
@@ -195,6 +203,16 @@ function gradeCsp(value: string | null): { status: HeaderStatus; reasonKey?: str
     return { status: "warn", reasonKey: "headers.weak.cspWildcard" };
   }
   return { status: "pass" };
+}
+
+function gradeCsp(value: string | null): { status: HeaderStatus; reasonKey?: string } {
+  if (!value) return { status: "fail" };
+  const verdicts = parseCspPolicies(value)
+    .map(gradeCspPolicy)
+    .filter((v): v is { status: HeaderStatus; reasonKey?: string } => v !== null);
+  if (verdicts.length === 0) return { status: "pass" };
+  const passing = verdicts.find((v) => v.status === "pass");
+  return passing ?? verdicts[0];
 }
 
 function gradeXcto(value: string | null): { status: HeaderStatus; reasonKey?: string } {
@@ -328,6 +346,7 @@ export function evaluateCookies(setCookies: readonly string[]): CookieAuditItem[
     const parts = raw.split(";").map((p) => p.trim()).filter(Boolean);
     if (parts.length === 0) continue;
     const eq = parts[0].indexOf("=");
+    if (eq === 0) continue;
     const name = (eq > 0 ? parts[0].slice(0, eq) : parts[0]).trim();
     if (!name) continue;
     const attrs = parts.slice(1);

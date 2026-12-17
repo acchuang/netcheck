@@ -269,6 +269,7 @@ export function initAdblockUI(): void {
 }
 
 let lastCustomTests: Awaited<ReturnType<typeof AdBlockTest.testCustomUrl>> | null = null;
+let customUrlRunId = 0;
 
 async function runCustomUrlTest(): Promise<void> {
   const input = document.getElementById("adblock-custom-url") as HTMLInputElement | null;
@@ -276,16 +277,27 @@ async function runCustomUrlTest(): Promise<void> {
   const rawUrl = input.value.trim();
   const card = document.getElementById("adblock-custom-card")!;
   const results = document.getElementById("adblock-custom-results")!;
+  const btn = document.getElementById("adblock-custom-btn") as HTMLButtonElement | null;
   card.hidden = false;
   const parsed = parseCustomProbeUrl(rawUrl);
   if (!parsed) {
+    customUrlRunId++;
     lastCustomTests = null;
     setHtml(results, html`<p class="error-message">${t("adblock.customUrlInvalid")}</p>`);
+    if (btn) btn.disabled = false;
     return;
   }
+  const runId = ++customUrlRunId;
+  if (btn) btn.disabled = true;
   setHtml(results, html`<p class="info-muted">${t("adblock.testing", 2)}</p>`);
-  lastCustomTests = await AdBlockTest.testCustomUrl(parsed);
-  renderCustomUrlResults(lastCustomTests);
+  try {
+    const res = await AdBlockTest.testCustomUrl(parsed);
+    if (runId !== customUrlRunId) return;
+    lastCustomTests = res;
+    renderCustomUrlResults(lastCustomTests);
+  } finally {
+    if (runId === customUrlRunId && btn) btn.disabled = false;
+  }
 }
 
 function renderCustomUrlResults(tests: NonNullable<typeof lastCustomTests>): void {

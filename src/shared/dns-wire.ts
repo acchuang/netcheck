@@ -94,10 +94,14 @@ export function encodeQuery(name: string, type: string | number, opts: QueryOpti
   return msg;
 }
 
-export function toBase64Url(bytes: Uint8Array): string {
+export function toBase64(bytes: Uint8Array): string {
   let binary = "";
   for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(binary);
+}
+
+export function toBase64Url(bytes: Uint8Array): string {
+  return toBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 // --- decoding ---
@@ -181,6 +185,7 @@ function formatRdata(buf: Uint8Array, type: number, start: number, len: number):
     case 2: case 5: case 12: // NS, CNAME, PTR
       return readName(buf, cur);
     case 15: { // MX
+      if (len < 3) return toHex(rdata);
       cur.pos = start + 2;
       return `${u16(buf, start)} ${readName(buf, cur)}`;
     }
@@ -190,6 +195,7 @@ function formatRdata(buf: Uint8Array, type: number, start: number, len: number):
       while (p < start + len) {
         const slen = buf[p];
         p += 1;
+        if (p + slen > start + len) break;
         strings.push(new TextDecoder().decode(buf.subarray(p, p + slen)));
         p += slen;
       }
@@ -198,11 +204,13 @@ function formatRdata(buf: Uint8Array, type: number, start: number, len: number):
     case 6: { // SOA
       const mname = readName(buf, cur);
       const rname = readName(buf, cur);
+      if (cur.pos + 20 > start + len) return toHex(rdata);
       const nums: number[] = [];
       for (let i = 0; i < 5; i++) nums.push(u32(buf, cur.pos + i * 4));
       return `${mname} ${rname} ${nums.join(" ")}`;
     }
     case 33: { // SRV
+      if (len < 7) return toHex(rdata);
       cur.pos = start + 6;
       return `${u16(buf, start)} ${u16(buf, start + 2)} ${u16(buf, start + 4)} ${readName(buf, cur)}`;
     }
@@ -212,7 +220,7 @@ function formatRdata(buf: Uint8Array, type: number, start: number, len: number):
     }
     case 48: { // DNSKEY: flags(2) proto(1) alg(1) pubkey(...)
       if (len < 4) return toHex(rdata);
-      const b64 = btoa(String.fromCharCode(...buf.subarray(start + 4, start + len)));
+      const b64 = toBase64(buf.subarray(start + 4, start + len));
       return `${u16(buf, start)} ${buf[start + 2]} ${buf[start + 3]} ${b64}`;
     }
     case 52: { // TLSA: usage(1) selector(1) matching(1) cert(...)
@@ -250,7 +258,7 @@ function formatRdata(buf: Uint8Array, type: number, start: number, len: number):
           for (let q = 0; q + 4 <= val.length; q += 4) ips.push(Array.from(val.subarray(q, q + 4)).join("."));
           params.push(`ipv4hint=${ips.join(",")}`);
         } else if (key === 5) { // ech
-          params.push(`ech=${btoa(String.fromCharCode(...val))}`);
+          params.push(`ech=${toBase64(val)}`);
         } else if (key === 6) { // ipv6hint
           const ips: string[] = [];
           for (let q = 0; q + 16 <= val.length; q += 16) ips.push(formatIpv6(val.subarray(q, q + 16)));
@@ -288,6 +296,7 @@ function readSection(buf: Uint8Array, pos: number, count: number): { records: Dn
     const ttl = u32(buf, pos + 4);
     const rdlength = u16(buf, pos + 8);
     pos += 10;
+    if (pos + rdlength > buf.length) break;
     records.push({ name, type, TTL: ttl, data: formatRdata(buf, type, pos, rdlength) });
     pos += rdlength;
   }
@@ -329,13 +338,16 @@ export function decodeMessage(buf: Uint8Array): DnsMessage {
     const ttl = u32(buf, pos + 4);
     const rdlength = u16(buf, pos + 8);
     const rdstart = pos + 10;
+    if (rdstart + rdlength > buf.length) break;
 
     if (type === 41) {
       extendedRcode = (ttl >>> 24) & 0xff;
+      const rdend = rdstart + rdlength;
       let p = rdstart;
-      while (p + 4 <= rdstart + rdlength) {
+      while (p + 4 <= rdend) {
         const optCode = u16(buf, p);
         const optLen = u16(buf, p + 2);
+        if (p + 4 + optLen > rdend) break;
         if (optCode === 15 && optLen >= 2) {
           ede = {
             code: u16(buf, p + 4),
@@ -396,6 +408,21 @@ export function decodeQuestion(buf: Uint8Array): DnsQuestion | null {
   let hasOpt = false;
   let udpSize = 512;
 
+  // Skip any unexpected answer/authority records before reading additional.
+  const skipCount = u16(buf, 6) + u16(buf, 8);
+  for (let i = 0; i < skipCount && pos < buf.length; i++) {
+    const rc: Cursor = { pos };
+    readName(buf, rc);
+    pos = rc.pos;
+    if (pos + 10 > buf.length) break;
+    const rdlength = u16(buf, pos + 8);
+    if (pos + 10 + rdlength > buf.length) {
+      pos = buf.length;
+      break;
+    }
+    pos += 10 + rdlength;
+  }
+
   // OPT may sit anywhere in the additional section; walk what's left of the packet.
   const arcount = u16(buf, 10);
   for (let i = 0; i < arcount && pos < buf.length; i++) {
@@ -406,25 +433,28 @@ export function decodeQuestion(buf: Uint8Array): DnsQuestion | null {
     const rtype = u16(buf, pos);
     const rdlength = u16(buf, pos + 8);
     const rdstart = pos + 10;
+    if (rdstart + rdlength > buf.length) break;
 
     if (rtype === 41) {
       hasOpt = true;
       udpSize = Math.min(Math.max(u16(buf, pos + 2), 512), 4096);
+      const rdend = rdstart + rdlength;
       let p = rdstart;
-      while (p + 4 <= rdstart + rdlength) {
+      while (p + 4 <= rdend) {
         const optCode = u16(buf, p);
         const optLen = u16(buf, p + 2);
+        if (p + 4 + optLen > rdend) break;
         // RFC 7871: family(2) source-prefix(1) scope-prefix(1) then the
         // truncated address, ceil(source-prefix / 8) bytes of it.
         if (optCode === 8 && optLen >= 4) {
           const family = u16(buf, p + 4);
           const sourcePrefix = buf[p + 6];
           const addrBytes = buf.subarray(p + 8, p + 4 + optLen);
-          if (family === 1) {
+          if (family === 1 && sourcePrefix <= 32) {
             const octets = [0, 0, 0, 0];
             addrBytes.forEach((b, i) => { if (i < 4) octets[i] = b; });
             ecs = `${octets.join(".")}/${sourcePrefix}`;
-          } else if (family === 2) {
+          } else if (family === 2 && sourcePrefix <= 128) {
             const full = new Uint8Array(16);
             full.set(addrBytes.subarray(0, 16));
             ecs = `${formatIpv6(full)}/${sourcePrefix}`;

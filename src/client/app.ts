@@ -42,8 +42,10 @@ function initTooltips(): void {
     const tipRect = tip.getBoundingClientRect();
     let left = rect.left + rect.width / 2 - tipRect.width / 2;
     left = Math.max(8, Math.min(left, window.innerWidth - tipRect.width - 8));
+    let top = rect.top - tipRect.height - 6;
+    if (top < 8) top = rect.bottom + 6;
     tip.style.left = `${left}px`;
-    tip.style.top = `${rect.top - tipRect.height - 6}px`;
+    tip.style.top = `${top}px`;
   }
 
   function hideTip(): void {
@@ -99,7 +101,11 @@ function initTooltips(): void {
 
   // Ensure all elements with data-tooltip are keyboard focusable
   const ensureFocusable = (el: HTMLElement) => {
-    if (!el.hasAttribute("tabindex") && !["BUTTON", "INPUT", "SELECT", "A", "TEXTAREA"].includes(el.tagName)) {
+    if (
+      !el.hasAttribute("tabindex") &&
+      !["BUTTON", "INPUT", "SELECT", "A", "TEXTAREA"].includes(el.tagName) &&
+      !el.closest("button, a")
+    ) {
       el.setAttribute("tabindex", "0");
       if (!el.hasAttribute("role")) el.setAttribute("role", "note");
     }
@@ -262,6 +268,23 @@ function initDnsWorkstation(): void {
     });
   });
 
+  const wsKeyStep: Record<string, (i: number, n: number) => number> = {
+    ArrowRight: (i, n) => (i + 1) % n,
+    ArrowLeft: (i, n) => (i - 1 + n) % n,
+    Home: () => 0,
+    End: (_, n) => n - 1,
+  };
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("keydown", (e) => {
+      const step = wsKeyStep[e.key];
+      if (!step) return;
+      e.preventDefault();
+      const next = tabs[step(i, tabs.length)];
+      next.focus();
+      next.click();
+    });
+  });
+
   // Domain sync across workstation inputs
   const lookupInput = document.getElementById("dns-lookup-domain") as HTMLInputElement | null;
   const compareInput = document.getElementById("dns-compare-domain") as HTMLInputElement | null;
@@ -305,18 +328,21 @@ function initDnsWorkstation(): void {
 
   // Copy JSON button
   const copyBtn = document.getElementById("dns-copy-json-btn") as HTMLButtonElement | null;
+  let copyJsonTimer: ReturnType<typeof setTimeout> | null = null;
   copyBtn?.addEventListener("click", async (e) => {
+    e.preventDefault();
     e.stopPropagation();
     const codeEl = document.getElementById("dns-lookup-output");
     if (!codeEl || !codeEl.textContent) return;
     try {
       await navigator.clipboard.writeText(codeEl.textContent);
-      const originalText = copyBtn.textContent;
       copyBtn.textContent = t("dns.copied") || "Copied!";
       copyBtn.classList.add("btn-copied");
-      setTimeout(() => {
-        copyBtn.textContent = originalText;
+      if (copyJsonTimer) clearTimeout(copyJsonTimer);
+      copyJsonTimer = setTimeout(() => {
+        copyBtn.textContent = t("dns.copyJson");
         copyBtn.classList.remove("btn-copied");
+        copyJsonTimer = null;
       }, 2000);
     } catch {
       // Ignore clipboard permission issues
@@ -349,6 +375,22 @@ function initShortcuts(): void {
   dialog?.addEventListener("click", (e) => {
     if (e.target === dialog) closeDialog();
   });
+  dialog?.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab") return;
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>('button:not([disabled]), [href], [tabindex]:not([tabindex="-1"])')
+    );
+    if (focusables.length === 0) return;
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
 
   const tabKeys: Record<string, string> = { "1": "dns", "2": "speed", "3": "adblock", "4": "tools" };
 
@@ -373,6 +415,7 @@ function initShortcuts(): void {
       return;
     }
     if (e.key.toLowerCase() === "r") {
+      e.preventDefault();
       const activeSection = document.querySelector<HTMLElement>(".section.active")?.id;
       if (activeSection === "dns") (document.getElementById("dns-run-btn") as HTMLButtonElement | null)?.click();
       else if (activeSection === "speed") (document.getElementById("speed-start-btn") as HTMLButtonElement | null)?.click();

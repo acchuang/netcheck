@@ -6,6 +6,8 @@ import { encryptedDnsOperator, ipFamily } from "../shared/ip-classify.ts";
 import type { DnsPlan } from "./dns-check.ts";
 import type { Tell } from "../shared/tells.ts";
 
+let ipCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
 function bindCopyButton(btn: HTMLButtonElement, value: string | null | undefined): void {
   if (!value) {
     btn.disabled = true;
@@ -23,7 +25,11 @@ function bindCopyButton(btn: HTMLButtonElement, value: string | null | undefined
   btn.onclick = () => {
     navigator.clipboard?.writeText(value).then(() => {
       setBadge("ip-status", "done", t("dns.copied"));
-      setTimeout(() => setBadge("ip-status", "done", t("dns.detected")), 1500);
+      if (ipCopyTimer) clearTimeout(ipCopyTimer);
+      ipCopyTimer = setTimeout(() => {
+        setBadge("ip-status", "done", t("dns.detected"));
+        ipCopyTimer = null;
+      }, 1500);
     }).catch(() => {});
   };
 }
@@ -86,11 +92,13 @@ export function renderObservedPath(probeResult?: ProbeResult | null): void {
   }
 
   if (probeResult === undefined) {
+    document.getElementById("dns-public-note")!.textContent = t("dns.publicNote");
     setHtml(container, html`<p class="info-muted">${t("dns.checking")}</p>`);
     return;
   }
 
   section.hidden = false;
+  document.getElementById("dns-public-note")!.textContent = t("dns.publicNote");
 
   container.innerHTML = "";
   if (probeResult.unreachable) {
@@ -150,7 +158,7 @@ export function renderResolvers(resolvers: ResolverResult[], probeResult?: Probe
         ? html`<span class="check-sublabel">${t("dns.egressVia", r.egressIp)}</span>`
         : "";
       setHtml(div, html`
-        <svg class="check-icon ${r.status}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${iconSvg}</svg>
+        <svg class="check-icon ${r.status}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${raw(iconSvg)}</svg>
         <div class="check-label-block">
           <span class="check-label">${r.name} <span class="resolver-ip">${r.ip}</span>${badgeHtml}</span>
           ${egress}

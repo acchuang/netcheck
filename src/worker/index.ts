@@ -86,6 +86,7 @@ export default {
       return new Response("pong", {
         headers: {
           ...corsHeaders(),
+          "Content-Type": "text/plain",
           "x-colo": colo,
           "x-lat": cf?.latitude || "",
           "x-lon": cf?.longitude || "",
@@ -227,7 +228,8 @@ function handleHeaders(request: Request): Response {
 const MAX_DOWNLOAD_BYTES = 100_000_000;
 
 export function handleSpeedDown(url: URL): Response {
-  const bytes = Math.min(parseInt(url.searchParams.get("bytes") || "0", 10), MAX_DOWNLOAD_BYTES);
+  const parsed = parseInt(url.searchParams.get("bytes") || "0", 10);
+  const bytes = Number.isFinite(parsed) ? Math.min(parsed, MAX_DOWNLOAD_BYTES) : 0;
   if (bytes <= 0) {
     return new Response("", { headers: corsHeaders() });
   }
@@ -428,8 +430,8 @@ async function handleDnsHealth(url: URL): Promise<Response> {
   try {
     const emptyMsg: DnsMessage = { Status: 0, rcodeName: "NOERROR", AD: false, CD: false, Answer: [], Authority: [], ede: null };
     const [mx, txt, dmarc, mtaSts, tlsRpt, dkim] = await Promise.all([
-      dohQuery("cloudflare-dns.com", domain, "MX", { timeoutMs: 5000 }).catch(() => emptyMsg),
-      dohQuery("cloudflare-dns.com", domain, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg),
+      dohQuery("cloudflare-dns.com", domain, "MX", { timeoutMs: 5000 }).catch(() => null),
+      dohQuery("cloudflare-dns.com", domain, "TXT", { timeoutMs: 5000 }).catch(() => null),
       dohQuery("cloudflare-dns.com", `_dmarc.${domain}`, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg),
       dohQuery("cloudflare-dns.com", `_mta-sts.${domain}`, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg),
       dohQuery("cloudflare-dns.com", `_smtp._tls.${domain}`, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg),
@@ -437,7 +439,19 @@ async function handleDnsHealth(url: URL): Promise<Response> {
         ? dohQuery("cloudflare-dns.com", `${selector}._domainkey.${domain}`, "TXT", { timeoutMs: 5000 }).catch(() => emptyMsg)
         : Promise.resolve(null),
     ]);
-    return Response.json({ domain, selector, mx, txt, dmarc, mtaSts, tlsRpt, dkim }, { headers: corsHeaders() });
+    if (!mx && !txt) {
+      return Response.json({ error: "DNS lookup failed" }, { status: 502, headers: corsHeaders() });
+    }
+    return Response.json({
+      domain,
+      selector,
+      mx: mx ?? emptyMsg,
+      txt: txt ?? emptyMsg,
+      dmarc,
+      mtaSts,
+      tlsRpt,
+      dkim,
+    }, { headers: corsHeaders() });
   } catch (err) {
     console.error("DNS health lookup error:", err);
     return Response.json({ error: "DNS lookup failed" }, { status: 500, headers: corsHeaders() });
@@ -857,6 +871,7 @@ function corsHeaders(): Record<string, string> {
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Accept, Authorization, Range",
     "Access-Control-Max-Age": "86400",
+    "Cache-Control": "no-store",
     "Content-Type": "application/json",
   };
 }

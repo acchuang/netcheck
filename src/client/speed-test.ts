@@ -87,6 +87,12 @@ function randomBlobBody(size: number): Blob {
   return new Blob([randomBody(size)], { type: "text/plain" });
 }
 
+function parseCoord(raw: string | null | undefined): number | null {
+  if (!raw || !raw.trim()) return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
 export const SERVERS: SpeedServer[] = [
   {
     id: "edge",
@@ -95,8 +101,8 @@ export const SERVERS: SpeedServer[] = [
     upUrl: () => "/api/speedtest/up",
     parseMeta: (res) => ({
       colo: res.headers.get("x-colo"),
-      lat: parseFloat(res.headers.get("x-lat") || "") || null,
-      lon: parseFloat(res.headers.get("x-lon") || "") || null,
+      lat: parseCoord(res.headers.get("x-lat")),
+      lon: parseCoord(res.headers.get("x-lon")),
     }),
     makeUploadBody: randomBody,
   },
@@ -116,8 +122,8 @@ export const SERVERS: SpeedServer[] = [
         const data = (await res.json()) as { latitude?: string; longitude?: string; colo?: { iata?: string } };
         return {
           colo: data.colo?.iata ?? null,
-          lat: data.latitude != null ? parseFloat(data.latitude) : null,
-          lon: data.longitude != null ? parseFloat(data.longitude) : null,
+          lat: parseCoord(data.latitude),
+          lon: parseCoord(data.longitude),
         };
       } catch {
         return { colo: null, lat: null, lon: null };
@@ -132,8 +138,8 @@ export const SERVERS: SpeedServer[] = [
     upUrl: () => `${customBaseUrl}/api/speedtest/up`,
     parseMeta: (res) => ({
       colo: res.headers.get("x-colo"),
-      lat: parseFloat(res.headers.get("x-lat") || "") || null,
-      lon: parseFloat(res.headers.get("x-lon") || "") || null,
+      lat: parseCoord(res.headers.get("x-lat")),
+      lon: parseCoord(res.headers.get("x-lon")),
     }),
     makeUploadBody: randomBlobBody,
   },
@@ -143,6 +149,7 @@ async function pingOnce(server: SpeedServer, signal?: AbortSignal): Promise<numb
   try {
     const start = performance.now();
     const res = await fetch(server.pingUrl(), { cache: "no-store", signal: signal ?? AbortSignal.timeout(3000) });
+    if (!res.ok) return null;
     if (!res.bodyUsed) await res.arrayBuffer();
     return performance.now() - start;
   } catch {
@@ -162,20 +169,26 @@ const LOADED_PING_TIMEOUT_MS = 3000;
 // so latency-under-load can be compared against the idle baseline.
 function startLoadedPinger(server: SpeedServer, sink: number[], signal?: AbortSignal): () => void {
   let stopped = false;
+  const pingAc = new AbortController();
+  const combined = signal ? AbortSignal.any([signal, pingAc.signal]) : pingAc.signal;
   (async () => {
-    while (!stopped && !signal?.aborted) {
+    while (!stopped && !combined.aborted) {
       const started = performance.now();
-      const ms = await pingOnce(server, combineSignal(LOADED_PING_TIMEOUT_MS, signal));
+      const ms = await pingOnce(server, combineSignal(LOADED_PING_TIMEOUT_MS, combined));
+      if (stopped || combined.aborted) break;
       const waited = performance.now() - started;
       if (ms !== null) sink.push(ms);
       // Failed at the deadline: a floor, not a measurement — the real latency
       // is at least this. A fast failure is a reset or a CORS refusal, which
       // says nothing about queueing, so that one is still dropped.
-      else if (!signal?.aborted && waited >= LOADED_PING_TIMEOUT_MS - 50) sink.push(LOADED_PING_TIMEOUT_MS);
+      else if (waited >= LOADED_PING_TIMEOUT_MS - 50) sink.push(LOADED_PING_TIMEOUT_MS);
       await new Promise((r) => setTimeout(r, 500));
     }
   })();
-  return () => { stopped = true; };
+  return () => {
+    stopped = true;
+    pingAc.abort();
+  };
 }
 
 /**
@@ -351,10 +364,12 @@ async function probeServer(id: string): Promise<ServerProbeResult> {
   try {
     // First request pays DNS + TCP + TLS; time the second, which reuses the connection.
     const first = await fetch(server.pingUrl(), { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    if (!first.ok) throw new Error(`probe ${first.status}`);
     const meta = await resolveMeta(server, first);
     if (!first.bodyUsed) await first.arrayBuffer();
     const start = performance.now();
     const res = await fetch(server.pingUrl(), { cache: "no-store", signal: AbortSignal.timeout(3000) });
+    if (!res.ok) throw new Error(`probe ${res.status}`);
     await res.arrayBuffer();
     const ms = performance.now() - start;
     return { id, reachable: true, latency: Math.round(ms), colo: meta.colo, lat: meta.lat, lon: meta.lon };
@@ -427,6 +442,7 @@ export const SpeedTest = {
         cache: "no-store",
         signal: combineSignal(4000, signal),
       });
+      if (!warm.ok) throw new Error(`ping ${warm.status}`);
       const meta = await resolveMeta(server, warm);
       this.results.colo = meta.colo;
       this.results.userLat = meta.lat;
@@ -447,6 +463,7 @@ export const SpeedTest = {
           cache: "no-store",
           signal: combineSignal(4000, signal),
         });
+        if (!res.ok) throw new Error(`ping ${res.status}`);
         if (!res.bodyUsed) await res.arrayBuffer();
         pings.push(performance.now() - start);
         if (!this.results.colo && i === 0) {
@@ -542,6 +559,7 @@ export const SpeedTest = {
     // Same two-clock, multi-stream shape as the download, for the same reasons.
     let ulMeasureStart: number | null = null;
     let ulMeasuredBytes = 0;
+    let lastConfirmedUpload: number | null = null;
 
     for (let i = 0; i < ulSizes.length; i++) {
       if (signal.aborted) {
@@ -577,7 +595,10 @@ export const SpeedTest = {
           measuring ? ulMeasuredBytes : ulTotalBytes,
           (performance.now() - (ulMeasureStart ?? ulStart)) / 1000
         );
-        if (speed !== null) this.results.upload = speed;
+        if (speed !== null) {
+          this.results.upload = speed;
+          lastConfirmedUpload = speed;
+        }
         cb("upload", Math.round(((i + 1) / ulSizes.length) * 100), this.results);
         if ((performance.now() - ulStart) / 1000 > 8) break;
       } catch (err) {
@@ -587,10 +608,7 @@ export const SpeedTest = {
         }
         // Unlike the download, a failed upload step contributes nothing: the
         // bytes may never have left, so restore the last confirmed speed.
-        const confirmedSpeed = ulTotalBytes > 0
-          ? mbps(ulMeasureStart !== null && ulMeasuredBytes > 0 ? ulMeasuredBytes : ulTotalBytes, (performance.now() - (ulMeasureStart ?? ulStart)) / 1000)
-          : null;
-        this.results.upload = confirmedSpeed;
+        this.results.upload = lastConfirmedUpload;
         break;
       }
     }

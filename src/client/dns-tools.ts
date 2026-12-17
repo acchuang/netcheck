@@ -8,6 +8,9 @@ import { DnsCheck } from "./dns-check.ts";
 let lastLookup: { domain: string; data: Record<string, any> } | null = null;
 let lastCompare: { domain: string; type: string; results: CompareResult[] } | null = null;
 let lastHealth: EmailHealthInput | null = null;
+let lookupRunId = 0;
+let compareRunId = 0;
+let healthRunId = 0;
 
 onLocaleChange(() => {
   if (lastLookup) renderLookupResults(lastLookup.domain, lastLookup.data);
@@ -45,12 +48,14 @@ export async function runDnsCompare(): Promise<void> {
   const type = (document.getElementById("dns-compare-type") as HTMLSelectElement | null)?.value || "A";
   if (!domain) return;
 
+  const runId = ++compareRunId;
   const container = document.getElementById("dns-compare-results")!;
   container.classList.remove("hidden");
   setHtml(container, html`<p class="info-muted">${t("dns.comparing")}</p>`);
 
   try {
     const res = await fetch(`/api/dns/compare?domain=${encodeURIComponent(domain)}&type=${encodeURIComponent(type)}`);
+    if (runId !== compareRunId) return;
     if (!res.ok) {
       lastCompare = null;
       const msg = res.status === 429
@@ -62,6 +67,7 @@ export async function runDnsCompare(): Promise<void> {
       return;
     }
     const data: unknown = await res.json();
+    if (runId !== compareRunId) return;
     if (!Array.isArray(data)) {
       lastCompare = null;
       setHtml(container, html`<p class="error-message">${t("dns.failed")}</p>`);
@@ -70,6 +76,7 @@ export async function runDnsCompare(): Promise<void> {
     lastCompare = { domain, type, results: data as CompareResult[] };
     renderCompareResults(domain, type, lastCompare.results);
   } catch {
+    if (runId !== compareRunId) return;
     lastCompare = null;
     setHtml(container, html`<p class="error-message">${t("dns.failed")}</p>`);
   }
@@ -119,6 +126,7 @@ export async function runDomainHealthCheck(): Promise<void> {
   const selector = (document.getElementById("dns-health-selector") as HTMLInputElement).value.trim();
   if (!domain) return;
 
+  const runId = ++healthRunId;
   const container = document.getElementById("dns-health-results")!;
   container.classList.remove("hidden");
   setHtml(container, html`<p class="info-muted">${t("dns.healthChecking")}</p>`);
@@ -127,6 +135,7 @@ export async function runDomainHealthCheck(): Promise<void> {
     const qs = new URLSearchParams({ domain });
     if (selector) qs.set("selector", selector);
     const res = await fetch(`/api/dns/health?${qs.toString()}`, { signal: AbortSignal.timeout(8000) });
+    if (runId !== healthRunId) return;
     if (!res.ok) {
       lastHealth = null;
       const msg = res.status === 429
@@ -138,9 +147,11 @@ export async function runDomainHealthCheck(): Promise<void> {
       return;
     }
     const data = (await res.json()) as EmailHealthInput;
+    if (runId !== healthRunId) return;
     lastHealth = data;
     renderHealthResults(data);
   } catch {
+    if (runId !== healthRunId) return;
     lastHealth = null;
     setHtml(container, html`<p class="error-message">${t("dns.failed")}</p>`);
   }
@@ -182,6 +193,7 @@ export async function runDnsLookup(): Promise<void> {
   const type = (document.getElementById("dns-lookup-type") as unknown as HTMLSelectElement).value;
   if (!domain) return;
 
+  const runId = ++lookupRunId;
   const resultsEl = document.getElementById("dns-lookup-results")!;
   const tableEl = document.getElementById("dns-lookup-table")!;
   const outputEl = document.getElementById("dns-lookup-output")!;
@@ -193,6 +205,7 @@ export async function runDnsLookup(): Promise<void> {
     ? await DnsCheck.lookupAllDns(domain)
     : { [type]: await DnsCheck.lookupDns(domain, type) };
 
+  if (runId !== lookupRunId) return;
   lastLookup = { domain, data: allData };
   renderLookupResults(domain, allData);
 }

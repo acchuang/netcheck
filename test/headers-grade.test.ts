@@ -165,3 +165,22 @@ test("evaluateCookies audits Secure, HttpOnly, SameSite flags and HEADER_FIX_SNI
     assert.ok(HEADER_FIX_SNIPPETS[key], `missing fix snippet for ${key}`);
   }
 });
+
+test("comma-joined multi-header CSP satisfies XFO and evaluates multiple policies", () => {
+  const headers = {
+    ...STRONG_HEADERS,
+    "content-security-policy": "default-src 'self', frame-ancestors 'none'",
+  };
+  delete (headers as Record<string, string>)["x-frame-options"];
+
+  const res = evaluateHeaders(headers);
+  const csp = res.checks.find((c) => c.key === "content-security-policy")!;
+  const xfo = res.checks.find((c) => c.key === "x-frame-options")!;
+  assert.equal(csp.status, "pass");
+  assert.equal(xfo.status, "pass");
+  assert.equal(xfo.reasonKey, "headers.note.cspFrameAncestors");
+
+  const emptyCookieName = evaluateCookies(["=orphan; Secure; HttpOnly; SameSite=Strict", "ok=1; Secure; HttpOnly; SameSite=Lax"]);
+  assert.equal(emptyCookieName.length, 1);
+  assert.equal(emptyCookieName[0].name, "ok");
+});

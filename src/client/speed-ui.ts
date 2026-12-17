@@ -27,7 +27,9 @@ function setRoute(serverText: string, km: number | null): void {
 let youIp: { asOrganization?: string; asn?: string; city?: string; country?: string } | null = null;
 
 function renderYou(): void {
-  const isp = youIp?.asOrganization ? `${youIp.asOrganization}\u00a0· AS${youIp.asn}` : t("station.noReading");
+  const isp = youIp?.asOrganization
+    ? (youIp.asn ? `${youIp.asOrganization}\u00a0· AS${youIp.asn}` : youIp.asOrganization)
+    : t("station.noReading");
   document.getElementById("speed-you-isp")!.textContent = youIp ? isp : "—";
   document.getElementById("speed-you-city")!.textContent = [youIp?.city, youIp?.country].filter(Boolean).join(", ");
 }
@@ -64,6 +66,7 @@ function serverLabel(id: string): string {
 
 const serverProbeState: Record<string, ServerProbeResult> = {};
 let speedTabStarted = false;
+let lastProbedCustomUrl = "";
 
 function updateServerValueLabel(): void {
   const sel = document.getElementById("speed-server-select") as HTMLSelectElement | null;
@@ -95,7 +98,7 @@ function renderServerOptionLabels(): void {
       opt.disabled = false;
     } else {
       opt.textContent = `${base} (${t("speed.server.unreachable")})`;
-      opt.disabled = true;
+      opt.disabled = opt.value !== "custom";
     }
   });
 }
@@ -144,6 +147,7 @@ export function initSpeedTest(): void {
     const url = customInput.value.trim();
     if (!url) return;
     setCustomServerUrl(url);
+    lastProbedCustomUrl = url;
     const [result] = await probeServers(["custom"]);
     serverProbeState.custom = result;
     renderServerOptionLabels();
@@ -301,7 +305,8 @@ async function runSpeedTest(): Promise<void> {
       return;
     }
     setCustomServerUrl(url);
-    if (!serverProbeState.custom || !serverProbeState.custom.reachable) {
+    if (url !== lastProbedCustomUrl || !serverProbeState.custom || !serverProbeState.custom.reachable) {
+      lastProbedCustomUrl = url;
       const [result] = await probeServers(["custom"]);
       serverProbeState.custom = result;
       renderServerOptionLabels();
@@ -358,6 +363,7 @@ async function runSpeedTest(): Promise<void> {
           el.classList.remove("placeholder");
           animateNumber(el, prevValues.jitter, data.jitter, 200, (v) => String(Math.round(v)));
           prevValues.jitter = data.jitter;
+          (document.getElementById("speed-jitter-bar") as HTMLElement).style.width = "100%";
         }
         // results.download stays set through the upload phase; plotting it
         // there drew the download trace on across a phase it had left.
@@ -429,6 +435,7 @@ function renderSpeedResults(results: SpeedTestResults): void {
   setGauge("speed-upload", results.upload !== null ? results.upload.toFixed(1) : null);
   setGauge("speed-latency", results.latency !== null ? String(results.latency) : null);
   setGauge("speed-jitter", results.jitter !== null ? String(results.jitter) : null);
+  (document.getElementById("speed-jitter-bar") as HTMLElement).style.width = results.jitter !== null ? "100%" : "0%";
 
   const bbGrade = SpeedTest.getBufferbloatGrade(results.bufferbloatIncrease);
   const gradeColors: Record<string, string> = { "A+": "var(--green)", A: "var(--green)", B: "var(--grade-mid)", C: "var(--amber)", D: "var(--red)", F: "var(--red)" };
@@ -458,7 +465,7 @@ function renderSpeedResults(results: SpeedTestResults): void {
 export function refreshSpeedLocaleTexts(): void {
   const btn = document.getElementById("speed-start-btn") as HTMLButtonElement;
   if (btn.disabled) return;
-  if (SpeedTest.results.download !== null || SpeedTest.results.latency !== null) {
+  if (SpeedTest.results.download !== null || SpeedTest.results.upload !== null || SpeedTest.results.latency !== null) {
     renderSpeedResults(SpeedTest.results);
     btn.textContent = t("speed.runAgain");
   } else {
